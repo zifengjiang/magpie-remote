@@ -208,6 +208,67 @@ final class EnvAndParityTests: XCTestCase {
         XCTAssertEqual(rebuilt["C_KEY"], "${SHARED_VAR}")
     }
 
+    func testMCPArgumentSerializerPreservesBoundariesAcrossRoundTrip() {
+        let complexArgs = [
+            "-y",
+            "@modelcontextprotocol/server-filesystem",
+            "/Users/me/Project Files",
+            "",
+            #"arg "with" quotes"#,
+            #"C:\Program Files\MCP\server.js"#,
+            "multi\nline\targ"
+        ]
+        let encoded = MCPArgumentSerializer.format(complexArgs)
+        XCTAssertEqual(MCPArgumentSerializer.parse(encoded), complexArgs)
+
+        // 手输单引号与反斜杠转义空格同样支持
+        let manual = #"-y '/Users/me/My Vault' /Users/me/Other\ Folder"#
+        XCTAssertEqual(
+            MCPArgumentSerializer.parse(manual),
+            ["-y", "/Users/me/My Vault", "/Users/me/Other Folder"]
+        )
+    }
+
+    func testInstructionsDraftSurvivesLibraryTabChangesAndUnrelatedRevisions() throws {
+        let json = """
+        {
+          "instructions": {
+            "shared": "Initial server instructions",
+            "agents": [{"agent": "claude", "name": "Claude Code", "on": true}]
+          }
+        }
+        """.data(using: .utf8)!
+        let vm = LibraryViewModel()
+        vm.library = try JSONDecoder().decode(LibraryDTO.self, from: json)
+        vm.revision = 1
+        vm.primeInstructionsIfNeeded()
+        XCTAssertEqual(vm.instructionsDraft, "Initial server instructions")
+        XCTAssertEqual(vm.instructionAgentsDraft, ["claude"])
+
+        // 用户修改草稿后切换到其他分区再切回（甚至期间其他分区触发了无关 revision 递增）
+        vm.instructionsDraft = "Edited draft before saving"
+        vm.primeInstructionsIfNeeded()
+        XCTAssertEqual(vm.instructionsDraft, "Edited draft before saving")
+
+        vm.revision = 2
+        vm.primeInstructionsIfNeeded()
+        XCTAssertEqual(vm.instructionsDraft, "Edited draft before saving")
+
+        // 当服务端 instructions 真正发生外部变更时，正常同步最新内容
+        let updatedJSON = """
+        {
+          "instructions": {
+            "shared": "Externally updated instructions",
+            "agents": [{"agent": "claude", "name": "Claude Code", "on": true}]
+          }
+        }
+        """.data(using: .utf8)!
+        vm.library = try JSONDecoder().decode(LibraryDTO.self, from: updatedJSON)
+        vm.revision = 3
+        vm.primeInstructionsIfNeeded()
+        XCTAssertEqual(vm.instructionsDraft, "Externally updated instructions")
+    }
+
     // MARK: - 2. Library v0.1.5202+ 全量模型解码与旧版向后兼容
 
     func testDecodeLatestUpstreamLibraryPayload() throws {

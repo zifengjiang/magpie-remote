@@ -395,6 +395,27 @@ final class LibraryViewModel {
     /// 每次读取成功后自增，供界面同步编辑草稿。
     var revision = 0
 
+    // MARK: - 共享指令草稿（跨分区切换保留未保存内容）
+    var instructionsDraft = ""
+    var instructionAgentsDraft: Set<String> = []
+    var instructionsPrimedRevision = -1
+    private var instructionsBaseShared = ""
+
+    func primeInstructionsIfNeeded() {
+        guard instructionsPrimedRevision != revision,
+              let instructions = library?.instructions else { return }
+        let serverShared = instructions.shared ?? ""
+        let hasUnsavedLocalEdit = instructionsPrimedRevision >= 0
+            && instructionsDraft != instructionsBaseShared
+            && serverShared == instructionsBaseShared
+        instructionsPrimedRevision = revision
+        instructionsBaseShared = serverShared
+        if !hasUnsavedLocalEdit {
+            instructionsDraft = serverShared
+        }
+        instructionAgentsDraft = Set((instructions.agents ?? []).filter { $0.on == true }.map(\.agent))
+    }
+
     func load(client: MagpieAPIClient) async {
         isLoading = true
         errorMessage = nil

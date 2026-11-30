@@ -1047,11 +1047,7 @@ private struct LibraryServerRowCard: View {
 
 struct LibraryInstructionsSection: View {
     @Environment(AppModel.self) private var app
-    var viewModel: LibraryViewModel
-
-    @State private var sharedDraft = ""
-    @State private var instructionAgents: Set<String> = []
-    @State private var primedRevision = -1
+    @Bindable var viewModel: LibraryViewModel
 
     private var instructions: LibraryInstructionsDTO? { viewModel.library?.instructions }
     private var instructionAgentList: [LibraryInstructionsAgentDTO] { instructions?.agents ?? [] }
@@ -1072,7 +1068,7 @@ struct LibraryInstructionsSection: View {
                     .disabled(viewModel.isWorking)
                 }
 
-                TextEditor(text: $sharedDraft)
+                TextEditor(text: $viewModel.instructionsDraft)
                     .font(.system(size: 12, design: .monospaced))
                     .scrollContentBackground(.hidden)
                     .frame(minHeight: 165)
@@ -1109,11 +1105,11 @@ struct LibraryInstructionsSection: View {
                             Spacer()
 
                             Toggle("", isOn: Binding(
-                                get: { instructionAgents.contains(agent.agent) },
+                                get: { viewModel.instructionAgentsDraft.contains(agent.agent) },
                                 set: { on in
-                                    var next = instructionAgents
+                                    var next = viewModel.instructionAgentsDraft
                                     if on { next.insert(agent.agent) } else { next.remove(agent.agent) }
-                                    instructionAgents = next
+                                    viewModel.instructionAgentsDraft = next
                                     saveInstructions(agents: Array(next))
                                 }
                             ))
@@ -1133,22 +1129,15 @@ struct LibraryInstructionsSection: View {
                 .magpieCard(padding: 0)
             }
         }
-        .onAppear { primeIfNeeded() }
-        .onChange(of: viewModel.revision) { _, _ in primeIfNeeded() }
-    }
-
-    private func primeIfNeeded() {
-        guard primedRevision != viewModel.revision, let instructions else { return }
-        primedRevision = viewModel.revision
-        sharedDraft = instructions.shared ?? ""
-        instructionAgents = Set(instructionAgentList.filter { $0.on == true }.map(\.agent))
+        .onAppear { viewModel.primeInstructionsIfNeeded() }
+        .onChange(of: viewModel.revision) { _, _ in viewModel.primeInstructionsIfNeeded() }
     }
 
     private func saveInstructions(agents: [String]? = nil) {
         guard let client = app.client else { return }
-        let names = agents ?? Array(instructionAgents)
+        let names = agents ?? Array(viewModel.instructionAgentsDraft)
         Task {
-            _ = await viewModel.saveInstructions(client: client, shared: sharedDraft, agents: names)
+            _ = await viewModel.saveInstructions(client: client, shared: viewModel.instructionsDraft, agents: names)
         }
     }
 
@@ -1717,7 +1706,7 @@ struct LibraryServerEditorSheet: View {
         _name = State(initialValue: existing?.name ?? "")
         _transport = State(initialValue: existing?.transport ?? "stdio")
         _command = State(initialValue: existing?.command ?? "")
-        _arguments = State(initialValue: (existing?.args ?? []).joined(separator: " "))
+        _arguments = State(initialValue: MCPArgumentSerializer.format(existing?.args ?? []))
         _envPairs = State(initialValue: EditableKeyValuePair.fromDictionary(existing?.env))
         _url = State(initialValue: existing?.url ?? "")
         _headerPairs = State(initialValue: EditableKeyValuePair.fromDictionary(existing?.headers))
@@ -1756,7 +1745,7 @@ struct LibraryServerEditorSheet: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                             .font(.system(.body, design: .monospaced))
-                        TextField(String(localized: "参数（空格分隔）"), text: $arguments)
+                        TextField(String(localized: "参数（空格分隔，含空格请加引号）"), text: $arguments)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                             .font(.system(.body, design: .monospaced))
@@ -1836,9 +1825,7 @@ struct LibraryServerEditorSheet: View {
         working = true
         errorMessage = nil
         Task {
-            let args = arguments
-                .split(whereSeparator: { $0 == " " || $0 == "\n" })
-                .map(String.init)
+            let args = MCPArgumentSerializer.parse(arguments)
             let (ok, err) = await onSave(
                 existing?.name ?? "",
                 name.trimmingCharacters(in: .whitespaces),

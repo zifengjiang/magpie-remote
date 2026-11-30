@@ -147,6 +147,118 @@ struct EditableKeyValuePair: Identifiable, Hashable, Sendable {
     }
 }
 
+/// MCP stdio 服务器启动参数的无损编码与解析器，保留含空格、引号、换行或空串的参数边界。
+enum MCPArgumentSerializer {
+    static func format(_ args: [String]) -> String {
+        args.map(encodeArgument).joined(separator: " ")
+    }
+
+    static func parse(_ text: String) -> [String] {
+        enum QuoteMode { case none, single, double }
+        var results: [String] = []
+        var current = ""
+        var inToken = false
+        var quote: QuoteMode = .none
+        var escaped = false
+
+        for ch in text {
+            if escaped {
+                inToken = true
+                switch quote {
+                case .double:
+                    switch ch {
+                    case "\"": current.append("\"")
+                    case "\\": current.append("\\")
+                    case "n": current.append("\n")
+                    case "r": current.append("\r")
+                    case "t": current.append("\t")
+                    default:
+                        current.append("\\")
+                        current.append(ch)
+                    }
+                case .none:
+                    if ch.isWhitespace || ch == "\"" || ch == "'" || ch == "\\" {
+                        current.append(ch)
+                    } else {
+                        current.append("\\")
+                        current.append(ch)
+                    }
+                case .single:
+                    current.append("\\")
+                    current.append(ch)
+                }
+                escaped = false
+                continue
+            }
+
+            switch quote {
+            case .none:
+                if ch.isWhitespace {
+                    if inToken {
+                        results.append(current)
+                        current = ""
+                        inToken = false
+                    }
+                } else if ch == "\"" {
+                    inToken = true
+                    quote = .double
+                } else if ch == "'" {
+                    inToken = true
+                    quote = .single
+                } else if ch == "\\" {
+                    inToken = true
+                    escaped = true
+                } else {
+                    inToken = true
+                    current.append(ch)
+                }
+            case .single:
+                if ch == "'" {
+                    quote = .none
+                } else {
+                    current.append(ch)
+                }
+            case .double:
+                if ch == "\"" {
+                    quote = .none
+                } else if ch == "\\" {
+                    escaped = true
+                } else {
+                    current.append(ch)
+                }
+            }
+        }
+
+        if escaped {
+            current.append("\\")
+        }
+        if inToken {
+            results.append(current)
+        }
+        return results
+    }
+
+    private static func encodeArgument(_ arg: String) -> String {
+        let needsQuotes = arg.isEmpty || arg.contains { ch in
+            ch.isWhitespace || ch == "\"" || ch == "'" || ch == "\\"
+        }
+        guard needsQuotes else { return arg }
+        var escaped = "\""
+        for ch in arg {
+            switch ch {
+            case "\\": escaped.append("\\\\")
+            case "\"": escaped.append("\\\"")
+            case "\n": escaped.append("\\n")
+            case "\r": escaped.append("\\r")
+            case "\t": escaped.append("\\t")
+            default: escaped.append(ch)
+            }
+        }
+        escaped.append("\"")
+        return escaped
+    }
+}
+
 // MARK: - Library 共享环境变量 (`env` / `envAgents`)
 
 struct LibraryEnvVarDTO: Codable, Sendable, Identifiable, Hashable {
