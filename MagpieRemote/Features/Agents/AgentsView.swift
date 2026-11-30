@@ -16,12 +16,14 @@ struct AgentsView: View {
     @State private var renameProfileText = ""
     @State private var showingAgentOrder = false
     @State private var showingServers = false
+    @State private var navPath: [AgentRoute] = []
+    @State private var didPushInitialAgent = false
 
     private var agents: [AgentDTO] { app.state?.agents ?? [] }
     private var profiles: [ProfileDTO] { app.state?.profiles ?? [] }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navPath) {
             ScrollView {
                 VStack(spacing: 16) {
                     if let error = actionError {
@@ -109,6 +111,19 @@ struct AgentsView: View {
                 }
             }
             .task {
+                #if DEBUG || targetEnvironment(simulator)
+                if !didPushInitialAgent,
+                   let id = ProcessInfo.processInfo.environment["MAGPIE_DEV_AGENT_ID"],
+                   !id.isEmpty {
+                    didPushInitialAgent = true
+                    try? await Task.sleep(for: .milliseconds(450))
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        navPath = [AgentRoute(id: id)]
+                    }
+                }
+                #endif
                 if viewModel.quotas.isEmpty, let client = app.client {
                     await viewModel.loadPanels(client: client)
                 }
