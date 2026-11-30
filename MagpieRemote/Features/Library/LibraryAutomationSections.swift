@@ -1109,6 +1109,8 @@ private struct LibrarySubagentImportSheet: View {
     var viewModel: LibraryViewModel
 
     @State private var source = ""
+    @State private var probedSource = ""
+    @State private var probeGeneration = 0
     @State private var candidates: [LibrarySubagentCandidateDTO] = []
     @State private var selectedPaths: Set<String> = []
     @State private var selectedAgents: Set<String> = []
@@ -1117,6 +1119,18 @@ private struct LibrarySubagentImportSheet: View {
 
     private var supportedAgents: [LibrarySubagentAgentDTO] {
         (viewModel.library?.subagentAgents ?? []).filter(\.isSupported)
+    }
+
+    private var trimmedSource: String {
+        source.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canImport: Bool {
+        !probing
+            && !working
+            && !probedSource.isEmpty
+            && trimmedSource == probedSource
+            && !selectedPaths.isEmpty
     }
 
     var body: some View {
@@ -1131,7 +1145,7 @@ private struct LibrarySubagentImportSheet: View {
                         Button(String(localized: "扫描")) {
                             probe()
                         }
-                        .disabled(source.trimmingCharacters(in: .whitespaces).isEmpty || probing)
+                        .disabled(trimmedSource.isEmpty || probing || working)
                     }
                 }
 
@@ -1200,18 +1214,28 @@ private struct LibrarySubagentImportSheet: View {
                     selectedAgents = Set(supportedAgents.map(\.id))
                 }
             }
+            .onChange(of: source) { _, _ in
+                if trimmedSource != probedSource {
+                    probeGeneration += 1
+                    probing = false
+                    probedSource = ""
+                    candidates = []
+                    selectedPaths = []
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(String(localized: "取消")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        guard let client = app.client else { return }
+                        guard let client = app.client, canImport else { return }
+                        let importSource = probedSource
                         working = true
                         Task {
                             let ok = await viewModel.importSubagents(
                                 client: client,
-                                source: source.trimmingCharacters(in: .whitespaces),
+                                source: importSource,
                                 paths: Array(selectedPaths),
                                 agents: Array(selectedAgents)
                             )
@@ -1221,7 +1245,7 @@ private struct LibrarySubagentImportSheet: View {
                     } label: {
                         if working { ProgressView().controlSize(.small) } else { Text(String(localized: "导入")).fontWeight(.semibold) }
                     }
-                    .disabled(selectedPaths.isEmpty || working)
+                    .disabled(!canImport)
                 }
             }
         }
@@ -1229,12 +1253,21 @@ private struct LibrarySubagentImportSheet: View {
 
     private func probe() {
         guard let client = app.client else { return }
+        let target = trimmedSource
+        guard !target.isEmpty else { return }
+        probeGeneration += 1
+        let generation = probeGeneration
         probing = true
+        probedSource = ""
+        candidates = []
+        selectedPaths = []
         Task {
             let found = await viewModel.probeSubagents(
                 client: client,
-                source: source.trimmingCharacters(in: .whitespaces)
+                source: target
             )
+            guard generation == probeGeneration, trimmedSource == target else { return }
+            probedSource = target
             candidates = found
             let pickable = found.filter(\.isPickable)
             selectedPaths = pickable.count <= 5 ? Set(pickable.map(\.path)) : []
