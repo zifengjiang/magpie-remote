@@ -881,6 +881,7 @@ final class LibraryViewModel {
     }
 
     func probeCommands(client: MagpieAPIClient) async -> [LibraryCommandCandidateDTO] {
+        errorMessage = nil
         do {
             struct EmptyBody: Encodable {}
             let res: LibraryCommandProbeDTO = try await client.send(

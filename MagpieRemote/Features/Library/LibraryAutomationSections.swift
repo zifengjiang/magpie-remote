@@ -559,7 +559,7 @@ private struct LibraryCommandEditorSheet: View {
     }
 }
 
-private struct LibraryCommandImportSheet: View {
+struct LibraryCommandImportSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     var viewModel: LibraryViewModel
@@ -568,47 +568,76 @@ private struct LibraryCommandImportSheet: View {
     @State private var selectedPaths: Set<String> = []
     @State private var probing = true
     @State private var working = false
+    @State private var probeError: String?
+    @State private var importError: String?
 
     var body: some View {
         NavigationStack {
             Group {
                 if probing {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let probeError, !probeError.isEmpty {
+                    ContentUnavailableView {
+                        Label(String(localized: "扫描斜杠命令失败"), systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(probeError)
+                    } actions: {
+                        Button(String(localized: "重试")) {
+                            Task { await runProbe() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                 } else if candidates.isEmpty {
                     ContentUnavailableView(
                         String(localized: "未发现可导入命令"),
                         systemImage: "slash.circle"
                     )
                 } else {
-                    List(candidates) { item in
-                        Button {
-                            guard item.isPickable else { return }
-                            if selectedPaths.contains(item.path) {
-                                selectedPaths.remove(item.path)
-                            } else {
-                                selectedPaths.insert(item.path)
-                            }
-                        } label: {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("/\(item.name)")
-                                        .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(MagpieTheme.textPrimary)
-                                    if let desc = item.description, !desc.isEmpty {
-                                        Text(desc).font(.caption2).foregroundStyle(MagpieTheme.textSecondary).lineLimit(1)
-                                    }
-                                    if let agents = item.agents, !agents.isEmpty {
-                                        Text(agents.map { viewModel.agentName($0) }.joined(separator: " · "))
-                                            .font(.caption2)
-                                            .foregroundStyle(MagpieTheme.textMuted)
-                                    }
+                    List {
+                        if let importError, !importError.isEmpty {
+                            Section {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(MagpieTheme.red)
+                                    Text(importError)
+                                        .font(.caption)
+                                        .foregroundStyle(MagpieTheme.red)
                                 }
-                                Spacer()
-                                Image(systemName: selectedPaths.contains(item.path) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selectedPaths.contains(item.path) ? MagpieTheme.accent : MagpieTheme.textMuted.opacity(0.45))
                             }
                         }
-                        .disabled(!item.isPickable)
+
+                        Section {
+                            ForEach(candidates) { item in
+                                Button {
+                                    guard item.isPickable else { return }
+                                    if selectedPaths.contains(item.path) {
+                                        selectedPaths.remove(item.path)
+                                    } else {
+                                        selectedPaths.insert(item.path)
+                                    }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("/\(item.name)")
+                                                .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(MagpieTheme.textPrimary)
+                                            if let desc = item.description, !desc.isEmpty {
+                                                Text(desc).font(.caption2).foregroundStyle(MagpieTheme.textSecondary).lineLimit(1)
+                                            }
+                                            if let agents = item.agents, !agents.isEmpty {
+                                                Text(agents.map { viewModel.agentName($0) }.joined(separator: " · "))
+                                                    .font(.caption2)
+                                                    .foregroundStyle(MagpieTheme.textMuted)
+                                            }
+                                        }
+                                        Spacer()
+                                        Image(systemName: selectedPaths.contains(item.path) ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(selectedPaths.contains(item.path) ? MagpieTheme.accent : MagpieTheme.textMuted.opacity(0.45))
+                                    }
+                                }
+                                .disabled(!item.isPickable)
+                            }
+                        }
                     }
                 }
             }
@@ -620,34 +649,63 @@ private struct LibraryCommandImportSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        guard let client = app.client else { return }
+                        guard let client = app.client else {
+                            importError = String(localized: "未连接")
+                            return
+                        }
                         working = true
+                        importError = nil
                         Task {
-                            let ok = await viewModel.importCommands(client: client, paths: Array(selectedPaths))
+                            let ok = await viewModel.importCommands(
+                                client: client,
+                                paths: Array(selectedPaths).sorted()
+                            )
                             working = false
-                            if ok { dismiss() }
+                            if ok {
+                                dismiss()
+                            } else {
+                                importError = viewModel.errorMessage ?? String(localized: "导入失败")
+                            }
                         }
                     } label: {
                         if working { ProgressView().controlSize(.small) } else { Text(String(localized: "导入")).fontWeight(.semibold) }
                     }
-                    .disabled(selectedPaths.isEmpty || working)
+                    .disabled(probing || selectedPaths.isEmpty || working)
                 }
             }
             .task {
-                guard let client = app.client else { probing = false; return }
-                let found = await viewModel.probeCommands(client: client)
-                candidates = found
-                var seenNames: Set<String> = []
-                var initial: Set<String> = []
-                for c in found where c.isPickable && (c.state ?? "").isEmpty {
-                    if seenNames.insert(c.name).inserted {
-                        initial.insert(c.path)
-                    }
-                }
-                selectedPaths = initial
-                probing = false
+                await runProbe()
             }
         }
+    }
+
+    private func runProbe() async {
+        guard let client = app.client else {
+            probeError = String(localized: "未连接")
+            probing = false
+            return
+        }
+        probing = true
+        probeError = nil
+        importError = nil
+        let found = await viewModel.probeCommands(client: client)
+        if let err = viewModel.errorMessage, !err.isEmpty {
+            candidates = []
+            selectedPaths = []
+            probeError = err
+            probing = false
+            return
+        }
+        candidates = found
+        var seenNames: Set<String> = []
+        var initial: Set<String> = []
+        for c in found where c.isPickable && (c.state ?? "").isEmpty {
+            if seenNames.insert(c.name).inserted {
+                initial.insert(c.path)
+            }
+        }
+        selectedPaths = initial
+        probing = false
     }
 }
 

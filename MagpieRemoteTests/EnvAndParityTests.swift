@@ -540,6 +540,43 @@ final class EnvAndParityTests: XCTestCase {
         XCTAssertEqual(choiceField.setting?.advanced, true)
     }
 
+    func testFieldSettingAndOptionLocalizedLabelsRespectPreferredLanguage() {
+        let setting = FieldSettingDTO(
+            type: "choice",
+            label: "Fallback Approval",
+            labels: [
+                "zh-Hant": "自動批准",
+                "zh": "自动批准",
+                "ja": "自動承認",
+                "en": "Auto Approve"
+            ],
+            defaultValue: "on-request",
+            advanced: false,
+            options: nil
+        )
+
+        XCTAssertEqual(setting.localizedLabel(preferredLanguage: "zh-Hant-TW"), "自動批准")
+        XCTAssertEqual(setting.localizedLabel(preferredLanguage: "zh_HK"), "自動批准")
+        XCTAssertEqual(setting.localizedLabel(preferredLanguage: "zh-Hans-CN"), "自动批准")
+        XCTAssertEqual(setting.localizedLabel(preferredLanguage: "ja-JP"), "自動承認")
+        XCTAssertEqual(setting.localizedLabel(preferredLanguage: "en-US"), "Auto Approve")
+        XCTAssertEqual(setting.localizedLabel(preferredLanguage: "fr-FR"), "Fallback Approval")
+
+        // 当插件仅提供中文翻译但默认 label 为英文时，英文系统回退到 label 而非强制展示中文
+        let partialOption = FieldSettingOptionDTO(
+            value: "on-request",
+            label: "On Request",
+            labels: ["zh": "按需询问"]
+        )
+        XCTAssertEqual(partialOption.localizedLabel(preferredLanguage: "en-US"), "On Request")
+        XCTAssertEqual(partialOption.localizedLabel(preferredLanguage: "ja-JP"), "On Request")
+        XCTAssertEqual(partialOption.localizedLabel(preferredLanguage: "zh-Hans-CN"), "按需询问")
+        XCTAssertEqual(partialOption.localizedLabel(preferredLanguage: "zh-Hant-TW"), "按需询问")
+
+        let bareOption = FieldSettingOptionDTO(value: "never", label: nil, labels: nil)
+        XCTAssertEqual(bareOption.localizedLabel(preferredLanguage: "en-US"), "never")
+    }
+
     func testDecodeSessionSubagentWholeRollupAndFallback() throws {
         let rollupJSON = """
         {

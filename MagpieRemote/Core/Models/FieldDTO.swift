@@ -41,6 +41,52 @@ struct FieldDTO: Codable, Sendable, Identifiable, Hashable {
     }
 }
 
+private enum FieldLabelLocalizer {
+    static func resolve(
+        labels: [String: String]?,
+        label: String?,
+        preferredLanguage: String? = Locale.preferredLanguages.first
+    ) -> String? {
+        func nonEmpty(_ value: String?) -> String? {
+            guard let value, !value.isEmpty else { return nil }
+            return value
+        }
+
+        if let labels, !labels.isEmpty {
+            let lang = (preferredLanguage ?? "")
+                .replacingOccurrences(of: "_", with: "-")
+                .lowercased()
+            let keys: [String]
+            if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") || lang.hasPrefix("zh-mo") {
+                keys = ["zh-Hant", "zh-hant", "zh"]
+            } else if lang.hasPrefix("zh") {
+                keys = ["zh-Hans", "zh-hans", "zh"]
+            } else if lang.hasPrefix("ja") {
+                keys = ["ja"]
+            } else if lang.hasPrefix("en") {
+                keys = ["en"]
+            } else {
+                let primary = String(lang.split(separator: "-").first ?? "")
+                keys = primary.isEmpty ? [] : [primary]
+            }
+
+            for key in keys {
+                if let matched = nonEmpty(labels[key]) {
+                    return matched
+                }
+            }
+        }
+
+        if let fallback = nonEmpty(label) {
+            return fallback
+        }
+        if let en = nonEmpty(labels?["en"]) {
+            return en
+        }
+        return nil
+    }
+}
+
 struct FieldSettingDTO: Codable, Sendable, Hashable {
     var type: String?
     var label: String?
@@ -52,11 +98,12 @@ struct FieldSettingDTO: Codable, Sendable, Hashable {
     var isToggle: Bool { type == "toggle" }
     var isChoice: Bool { type == "choice" }
 
+    func localizedLabel(preferredLanguage: String? = Locale.preferredLanguages.first) -> String? {
+        FieldLabelLocalizer.resolve(labels: labels, label: label, preferredLanguage: preferredLanguage)
+    }
+
     var displayLabel: String? {
-        if let zh = labels?["zh"], !zh.isEmpty { return zh }
-        if let label, !label.isEmpty { return label }
-        if let en = labels?["en"], !en.isEmpty { return en }
-        return nil
+        localizedLabel()
     }
 
     enum CodingKeys: String, CodingKey {
@@ -73,10 +120,11 @@ struct FieldSettingOptionDTO: Codable, Sendable, Identifiable, Hashable {
 
     var id: String { value }
 
+    func localizedLabel(preferredLanguage: String? = Locale.preferredLanguages.first) -> String {
+        FieldLabelLocalizer.resolve(labels: labels, label: label, preferredLanguage: preferredLanguage) ?? value
+    }
+
     var displayLabel: String {
-        if let zh = labels?["zh"], !zh.isEmpty { return zh }
-        if let label, !label.isEmpty { return label }
-        if let en = labels?["en"], !en.isEmpty { return en }
-        return value
+        localizedLabel()
     }
 }
