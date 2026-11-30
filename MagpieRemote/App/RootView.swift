@@ -9,6 +9,10 @@ struct RootView: View {
     @State private var devPreview: String? = ProcessInfo.processInfo.environment["MAGPIE_DEV_PREVIEW"]
     @State private var whatsNew = WhatsNewStore.shared
 
+    private static var isRunningUnitTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     var body: some View {
         Group {
             if app.isConnected {
@@ -21,9 +25,11 @@ struct RootView: View {
         }
         .animation(.spring(response: 0.4, dampingFraction: 0.88), value: app.isConnected)
         .task {
+            guard !Self.isRunningUnitTests else { return }
             await devConnectIfNeeded()
         }
         .task(id: app.phase) {
+            guard !Self.isRunningUnitTests else { return }
             whatsNew.scheduleAutomaticPresentationIfNeeded(
                 isReady: app.phase != .loading && devPreview == nil,
                 delay: .milliseconds(450)
@@ -63,6 +69,30 @@ struct RootView: View {
         let descriptor = FetchDescriptor<Connection>()
         let connections = (try? context.fetch(descriptor)) ?? []
 
+        if let urlString = env["MAGPIE_DEV_URL"], !urlString.isEmpty,
+           let key = env["MAGPIE_DEV_KEY"], !key.isEmpty {
+            // 联调模式总是以环境变量为准：覆盖旧连接里可能失效的 key。
+            if app.activeID != nil, app.activeURL?.absoluteString == urlString, app.isConnected {
+                return
+            }
+
+            let connection: Connection
+            if let existing = connections.first(where: { $0.urlString == urlString }) {
+                connection = existing
+            } else {
+                connection = Connection(name: "Dev", urlString: urlString, sortOrder: 0)
+                context.insert(connection)
+                try? context.save()
+            }
+            KeychainStore.save(key, for: connection.id.uuidString)
+            await app.activate(
+                id: connection.id,
+                name: connection.name,
+                urlString: connection.urlString
+            )
+            return
+        }
+
         // 模拟器调试兜底：若存在 mapm 测试连接但缺少 Key，注入单元测试中的公开测试 Key
         for conn in connections {
             if conn.urlString.contains("mapm.2020713.xyz") && (KeychainStore.read(for: conn.id.uuidString)?.isEmpty ?? true) {
@@ -72,30 +102,7 @@ struct RootView: View {
 
         if let target = connections.first(where: { (KeychainStore.read(for: $0.id.uuidString)?.isEmpty == false) }), !app.isConnected {
             await app.activate(id: target.id, name: target.name, urlString: target.urlString)
-            return
         }
-
-        guard let urlString = env["MAGPIE_DEV_URL"], !urlString.isEmpty,
-              let key = env["MAGPIE_DEV_KEY"], !key.isEmpty else { return }
-        // 联调模式总是以环境变量为准：覆盖旧连接里可能失效的 key。
-        if app.activeID != nil, app.activeURL?.absoluteString == urlString, app.isConnected {
-            return
-        }
-
-        let connection: Connection
-        if let existing = connections.first(where: { $0.urlString == urlString }) {
-            connection = existing
-        } else {
-            connection = Connection(name: "Dev", urlString: urlString, sortOrder: 0)
-            context.insert(connection)
-            try? context.save()
-        }
-        KeychainStore.save(key, for: connection.id.uuidString)
-        await app.activate(
-            id: connection.id,
-            name: connection.name,
-            urlString: connection.urlString
-        )
         #endif
     }
 }
