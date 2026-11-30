@@ -16,7 +16,7 @@ struct AgentsView: View {
     @State private var renameProfileText = ""
     @State private var showingAgentOrder = false
     @State private var showingServers = false
-    @State private var navPath: [AgentRoute] = []
+    @State private var navPath = NavigationPath()
     @State private var didPushInitialAgent = false
 
     private var agents: [AgentDTO] { app.state?.agents ?? [] }
@@ -101,6 +101,9 @@ struct AgentsView: View {
                 AgentDetailView(agentID: route.id)
                     .navigationTransition(.zoom(sourceID: route.id, in: zoomNamespace))
             }
+            .navigationDestination(for: AgentModelsRoute.self) { route in
+                AgentModelsView(agentID: route.agentID)
+            }
             .navigationDestination(for: PickerRoute.self) { route in
                 ModelPickerView(agentID: route.agentID, fieldKey: route.fieldKey)
             }
@@ -120,7 +123,13 @@ struct AgentsView: View {
                     var tx = Transaction()
                     tx.disablesAnimations = true
                     withTransaction(tx) {
-                        navPath = [AgentRoute(id: id)]
+                        var path = NavigationPath()
+                        path.append(AgentRoute(id: id))
+                        if let pickerField = ProcessInfo.processInfo.environment["MAGPIE_DEV_PICKER_FIELD"],
+                           !pickerField.isEmpty {
+                            path.append(PickerRoute(agentID: id, fieldKey: pickerField))
+                        }
+                        navPath = path
                     }
                 }
                 #endif

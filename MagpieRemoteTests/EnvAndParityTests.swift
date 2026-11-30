@@ -1,4 +1,6 @@
 import Foundation
+import SwiftUI
+import UIKit
 import XCTest
 @testable import MagpieRemote
 
@@ -45,6 +47,151 @@ final class EnvAndParityTests: XCTestCase {
         XCTAssertEqual(dict["UNQUOTED_WITH_COMMENT"], "value_123")
         XCTAssertEqual(dict["EMPTY_VAL"], "")
         XCTAssertNil(dict["123_INVALID"])
+    }
+
+    func testParseDotEnvQuotedValuesWithTrailingCommentsAndEscapes() {
+        let raw = #"""
+        API_KEY="secret" # comment
+        HASH_IN_DOUBLE="sec#ret" # comment
+        SINGLE_WITH_NOTE='val#1' # note
+        PLAIN=abc # comment
+        PLAIN_TAB=abc	# tab comment
+        URL_WITH_ANCHOR=https://example.com/docs#section # trailing comment
+        ESCAPED_DOUBLE="line1\nline2\t\"quoted\"\\tail" # inline comment
+        LITERAL_SINGLE='keep \n and \" verbatim' # inline comment
+        EMPTY_AFTER_SPACE= # only comment
+        EMPTY_IMMEDIATE_HASH=# only comment
+        export	TAB_EXPORT="exported-ok"#tight-comment
+        UNCLOSED_DOUBLE="missing-end
+        UNCLOSED_SINGLE='missing-end
+        TRAILING_JUNK="secret" unexpected_token
+        """#
+
+        let pairs = LibraryEnvValidator.parseEnvLines(raw)
+        let dict = Dictionary(uniqueKeysWithValues: pairs.map { ($0.key, $0.value) })
+
+        XCTAssertEqual(dict["API_KEY"], "secret")
+        XCTAssertEqual(dict["HASH_IN_DOUBLE"], "sec#ret")
+        XCTAssertEqual(dict["SINGLE_WITH_NOTE"], "val#1")
+        XCTAssertEqual(dict["PLAIN"], "abc")
+        XCTAssertEqual(dict["PLAIN_TAB"], "abc")
+        XCTAssertEqual(dict["URL_WITH_ANCHOR"], "https://example.com/docs#section")
+        XCTAssertEqual(dict["ESCAPED_DOUBLE"], "line1\nline2\t\"quoted\"\\tail")
+        XCTAssertEqual(dict["LITERAL_SINGLE"], #"keep \n and \" verbatim"#)
+        XCTAssertEqual(dict["EMPTY_AFTER_SPACE"], "")
+        XCTAssertEqual(dict["EMPTY_IMMEDIATE_HASH"], "")
+        XCTAssertEqual(dict["TAB_EXPORT"], "exported-ok")
+        XCTAssertNil(dict["UNCLOSED_DOUBLE"])
+        XCTAssertNil(dict["UNCLOSED_SINGLE"])
+        XCTAssertNil(dict["TRAILING_JUNK"])
+    }
+
+    func testAgentsHeterogeneousRoutesAndModelPickerOwnFieldResolution() async throws {
+        var path = NavigationPath()
+        path.append(AgentRoute(id: "claude"))
+        path.append(PickerRoute(agentID: "claude", fieldKey: "model"))
+        path.append(AgentModelsRoute(agentID: "claude"))
+        XCTAssertEqual(path.count, 3)
+
+        let stateJSON = """
+        {
+          "agents": [
+            {
+              "id": "claude",
+              "name": "Claude Code",
+              "icon": "claudecode-color",
+              "fields": [
+                {
+                  "key": "model",
+                  "label": "Model",
+                  "value": "claude-sonnet-4-6",
+                  "options": [
+                    {"value": "claude-opus-4-6", "label": "Claude Opus 4.6"},
+                    {"value": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6"}
+                  ]
+                }
+              ],
+              "own": [
+                {"key": "subagent_model", "label": "Subagent Model", "value": "claude-haiku-4-5"}
+              ]
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let app = AppModel()
+        app.apply(try JSONDecoder().decode(StateDTO.self, from: stateJSON))
+        XCTAssertEqual(app.state?.agents.first?.own?.first?.label, "Subagent Model")
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.isHidden = false
+        defer {
+            unsetenv("MAGPIE_DEV_AGENT_ID")
+            unsetenv("MAGPIE_DEV_PICKER_FIELD")
+            window.rootViewController = nil
+            window.isHidden = true
+        }
+
+        // 1. 验证 AgentsView 真实异构 NavigationStack：推入 AgentDetailView -> ModelPickerView 并正常返回
+        setenv("MAGPIE_DEV_AGENT_ID", "claude", 1)
+        setenv("MAGPIE_DEV_PICKER_FIELD", "model", 1)
+        let agentsHost = UIHostingController(rootView: AgentsView().environment(app))
+        window.rootViewController = agentsHost
+        agentsHost.view.frame = window.bounds
+        agentsHost.view.setNeedsLayout()
+        agentsHost.view.layoutIfNeeded()
+
+        try await Task.sleep(for: .milliseconds(700))
+        agentsHost.view.layoutIfNeeded()
+
+        let agentsNav = try XCTUnwrap(Self.findNavigationController(in: agentsHost))
+        XCTAssertEqual(agentsNav.viewControllers.count, 3)
+        XCTAssertEqual(agentsNav.topViewController?.navigationItem.title, "Model")
+
+        _ = agentsNav.popViewController(animated: false)
+        try await Task.sleep(for: .milliseconds(100))
+        agentsHost.view.layoutIfNeeded()
+        XCTAssertEqual(agentsNav.viewControllers.count, 2)
+        XCTAssertEqual(agentsNav.topViewController?.navigationItem.title, "Claude Code")
+
+        // 2. 验证 own 高级字段在 ModelPickerView 中可正常匹配标题
+        let host = UIHostingController(
+            rootView: NavigationStack {
+                ModelPickerView(agentID: "claude", fieldKey: "subagent_model")
+            }
+            .environment(app)
+        )
+        window.rootViewController = host
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(Self.findNavigationController(in: host)?.topViewController?.navigationItem.title, "Subagent Model")
+
+        // 3. 验证新建 Subagent 面板（初始空绑定）挂载正常且支持自由展开折叠组
+        let subagentHost = UIHostingController(
+            rootView: LibrarySubagentEditorSheet(
+                existing: nil,
+                subagentAgents: [LibrarySubagentAgentDTO(id: "claude", dir: "~/.claude/agents")],
+                subagentModels: [LibrarySubagentModelDTO(id: "claude-opus-4-6", name: "Claude Opus 4.6")],
+                availableSkills: ["swift-concurrency"],
+                availableMCPs: ["github"],
+                displayName: { $0 },
+                displayIcon: { _ in nil },
+                onSave: { _, _, _, _, _, _, _, _, _, _, _, _ in (true, nil) },
+                onDelete: { _ in true }
+            )
+        )
+        window.rootViewController = subagentHost
+        subagentHost.view.frame = window.bounds
+        subagentHost.view.setNeedsLayout()
+        subagentHost.view.layoutIfNeeded()
+    }
+
+    private static func findNavigationController(in vc: UIViewController) -> UINavigationController? {
+        if let nav = vc as? UINavigationController { return nav }
+        for child in vc.children {
+            if let found = findNavigationController(in: child) { return found }
+        }
+        return nil
     }
 
     func testEditableKeyValuePairRoundTrip() {

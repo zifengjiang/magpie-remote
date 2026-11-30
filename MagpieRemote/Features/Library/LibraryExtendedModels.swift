@@ -22,28 +22,26 @@ enum LibraryEnvValidator {
         !raw.contains("\0") && raw.utf8.count <= maxValueLength
     }
 
-    /// 解析单行或多行 `.env` 文本（支持 `export KEY=VAL`、引号包裹、行尾 ` #` 注释剥离与同名键覆盖去重）。
+    /// 解析单行或多行 `.env` 文本（支持 `export KEY=VAL`、引号包裹与转义、引号外行尾 `#` 注释剥离及同名键覆盖去重）。
     static func parseEnvLines(_ text: String) -> [(key: String, value: String)] {
         var results: [(key: String, value: String)] = []
         var indexByKey: [String: Int] = [:]
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
         for line in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
             var trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-            if trimmed.hasPrefix("export ") {
-                trimmed = String(trimmed.dropFirst("export ".count)).trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("export"),
+               let afterExport = trimmed.dropFirst("export".count).first,
+               afterExport.isWhitespace {
+                trimmed = String(trimmed.dropFirst("export".count)).trimmingCharacters(in: .whitespaces)
             }
             guard let eq = trimmed.firstIndex(of: "=") else { continue }
             let key = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
             guard isValidName(key) else { continue }
-            var val = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-            if val.count >= 2,
-               (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")) {
-                val = String(val.dropFirst().dropLast())
-            } else if let commentRange = val.range(of: " #") {
-                val = String(val[..<commentRange.lowerBound]).trimmingCharacters(in: .whitespaces)
-            }
-            guard isValidValue(val) else { continue }
+            guard let val = parseEnvValue(trimmed[trimmed.index(after: eq)...]),
+                  isValidValue(val) else { continue }
             if let existingIdx = indexByKey[key] {
                 results[existingIdx] = (key: key, value: val)
             } else {
@@ -52,6 +50,69 @@ enum LibraryEnvValidator {
             }
         }
         return results
+    }
+
+    /// 引号感知的值解析：
+    /// - 双引号：扫描未转义闭合 `"`，支持 `\"`、`\\`、`\n`、`\r`、`\t`，闭合引号后仅允许空白与 `#...` 注释；
+    /// - 单引号：原样保留引号内所有字符（含 `#` 与反斜杠），闭合引号后仅允许空白与 `#...` 注释；
+    /// - 无引号：若以 `#` 开头视为空值注释，否则在空白后遇到 `#` 剥离行尾注释并去除首尾空白。
+    private static func parseEnvValue(_ rawValue: Substring) -> String? {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty || trimmed.hasPrefix("#") {
+            return ""
+        }
+
+        if trimmed.hasPrefix("\"") {
+            var output = ""
+            var escaped = false
+            var idx = trimmed.index(after: trimmed.startIndex)
+            while idx < trimmed.endIndex {
+                let ch = trimmed[idx]
+                if escaped {
+                    switch ch {
+                    case "\"": output.append("\"")
+                    case "\\": output.append("\\")
+                    case "n": output.append("\n")
+                    case "r": output.append("\r")
+                    case "t": output.append("\t")
+                    default:
+                        output.append("\\")
+                        output.append(ch)
+                    }
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    let trailing = trimmed[trimmed.index(after: idx)...].trimmingCharacters(in: .whitespaces)
+                    guard trailing.isEmpty || trailing.hasPrefix("#") else { return nil }
+                    return output
+                } else {
+                    output.append(ch)
+                }
+                idx = trimmed.index(after: idx)
+            }
+            return nil
+        }
+
+        if trimmed.hasPrefix("'") {
+            let contentStart = trimmed.index(after: trimmed.startIndex)
+            guard let closeIdx = trimmed[contentStart...].firstIndex(of: "'") else {
+                return nil
+            }
+            let trailing = trimmed[trimmed.index(after: closeIdx)...].trimmingCharacters(in: .whitespaces)
+            guard trailing.isEmpty || trailing.hasPrefix("#") else { return nil }
+            return String(trimmed[contentStart..<closeIdx])
+        }
+
+        var prevWhitespace = false
+        for idx in trimmed.indices {
+            let ch = trimmed[idx]
+            if ch == "#" && prevWhitespace {
+                return String(trimmed[..<idx]).trimmingCharacters(in: .whitespaces)
+            }
+            prevWhitespace = ch.isWhitespace
+        }
+        return trimmed
     }
 
     private static func isEnvStart(_ s: UnicodeScalar) -> Bool {

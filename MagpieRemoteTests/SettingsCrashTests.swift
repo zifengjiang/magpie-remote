@@ -311,6 +311,7 @@ final class SettingsCrashTests: XCTestCase {
             ("LibraryRulesSection.Body", MemoryLayout<LibraryRulesSection.Body>.size),
             ("LibraryCommandsSection.Body", MemoryLayout<LibraryCommandsSection.Body>.size),
             ("LibrarySubagentsSection.Body", MemoryLayout<LibrarySubagentsSection.Body>.size),
+            ("LibrarySubagentEditorSheet.Body", MemoryLayout<LibrarySubagentEditorSheet.Body>.size),
             ("LibraryHooksSection.Body", MemoryLayout<LibraryHooksSection.Body>.size),
             ("LibraryServerEditorSheet.Body", MemoryLayout<LibraryServerEditorSheet.Body>.size),
             ("AgentDetailView.Body", MemoryLayout<AgentDetailView.Body>.size),
@@ -320,7 +321,7 @@ final class SettingsCrashTests: XCTestCase {
         ]
         for (name, bytes) in strictNewAndModifiedSizes {
             print("[Strict8.3KB] \(name) = \(bytes) B")
-            XCTAssertLessThan(bytes, 8_499, "\(name) 超出 8.3 KB 栈安全红线 (\(bytes) B)")
+            XCTAssertLessThan(bytes, 8_300, "\(name) 超出 8,300 B 栈安全红线 (\(bytes) B)")
         }
 
         // 巡检所有业务主页面与新增详情/分区视图的真实布局栈深，确保均远低于 1MB 主线程栈上限

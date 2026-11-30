@@ -840,7 +840,7 @@ private struct SubagentEditTarget: Identifiable {
     let existing: LibrarySubagentDTO?
 }
 
-private struct LibrarySubagentEditorSheet: View {
+struct LibrarySubagentEditorSheet: View {
     let existing: LibrarySubagentDTO?
     let subagentAgents: [LibrarySubagentAgentDTO]
     let subagentModels: [LibrarySubagentModelDTO]
@@ -860,6 +860,7 @@ private struct LibrarySubagentEditorSheet: View {
     @State private var selectedSkills: Set<String>
     @State private var selectedMCPs: Set<String>
     @State private var selectedAgents: Set<String>
+    @State private var isBindingsExpanded: Bool
     @State private var shape: String
     @State private var frontText: String
     @State private var frontEdited = false
@@ -892,8 +893,11 @@ private struct LibrarySubagentEditorSheet: View {
         _prompt = State(initialValue: existing?.prompt ?? "")
         _model = State(initialValue: existing?.model ?? "")
         _effort = State(initialValue: existing?.effort ?? "")
-        _selectedSkills = State(initialValue: Set(existing?.skills ?? []))
-        _selectedMCPs = State(initialValue: Set(existing?.mcp ?? []))
+        let initialSkills = Set(existing?.skills ?? [])
+        let initialMCPs = Set(existing?.mcp ?? [])
+        _selectedSkills = State(initialValue: initialSkills)
+        _selectedMCPs = State(initialValue: initialMCPs)
+        _isBindingsExpanded = State(initialValue: !initialSkills.isEmpty || !initialMCPs.isEmpty)
         if let existing {
             _selectedAgents = State(initialValue: Set(existing.agents))
         } else {
@@ -903,6 +907,14 @@ private struct LibrarySubagentEditorSheet: View {
         _shape = State(initialValue: existing?.shape ?? "claude")
         _frontText = State(initialValue: initialFront)
         _showingFrontMatter = State(initialValue: !initialFront.isEmpty)
+    }
+
+    private var skillOptions: [String] {
+        availableSkills + selectedSkills.subtracting(availableSkills).sorted()
+    }
+
+    private var mcpOptions: [String] {
+        availableMCPs + selectedMCPs.subtracting(availableMCPs).sorted()
     }
 
     private var canSave: Bool {
@@ -945,9 +957,14 @@ private struct LibrarySubagentEditorSheet: View {
                 }
 
                 Section {
-                    DisclosureGroup(String(localized: "绑定技能与 MCP"), isExpanded: .constant(!selectedSkills.isEmpty || !selectedMCPs.isEmpty)) {
-                        if !availableSkills.isEmpty {
-                            ForEach(availableSkills, id: \.self) { sk in
+                    DisclosureGroup(String(localized: "绑定技能与 MCP"), isExpanded: $isBindingsExpanded) {
+                        if skillOptions.isEmpty && mcpOptions.isEmpty {
+                            Text(String(localized: "当前无可绑定的技能或 MCP 服务"))
+                                .font(.caption)
+                                .foregroundStyle(MagpieTheme.textMuted)
+                        }
+                        if !skillOptions.isEmpty {
+                            ForEach(skillOptions, id: \.self) { sk in
                                 Button {
                                     if selectedSkills.contains(sk) { selectedSkills.remove(sk) } else { selectedSkills.insert(sk) }
                                 } label: {
@@ -962,8 +979,8 @@ private struct LibrarySubagentEditorSheet: View {
                                 }
                             }
                         }
-                        if !availableMCPs.isEmpty {
-                            ForEach(availableMCPs, id: \.self) { sv in
+                        if !mcpOptions.isEmpty {
+                            ForEach(mcpOptions, id: \.self) { sv in
                                 Button {
                                     if selectedMCPs.contains(sv) { selectedMCPs.remove(sv) } else { selectedMCPs.insert(sv) }
                                 } label: {

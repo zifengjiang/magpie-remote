@@ -19,9 +19,7 @@ struct AgentDetailView: View {
                     // MARK: - Agent 头部概要卡片
                     headerCard(agent)
 
-                    NavigationLink {
-                        AgentModelsView(agentID: agentID)
-                    } label: {
+                    NavigationLink(value: AgentModelsRoute(agentID: agentID)) {
                         HStack(spacing: 12) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 9, style: .continuous)
