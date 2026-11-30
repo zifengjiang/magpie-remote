@@ -233,6 +233,71 @@ final class SettingsCrashTests: XCTestCase {
         XCTAssertEqual(partialSettings.proxies?[1].name, "ssh-1")
         XCTAssertEqual(partialSettings.proxies?[1].isSSH, true)
     }
+
+    func testAllFeatureRootAndHeavyViewsStayWithinStackSafeBodyBudget() throws {
+        let sizes: [(String, Int)] = [
+            ("SettingsView.Body", MemoryLayout<SettingsView.Body>.size),
+            ("SettingsPageContent.Body", MemoryLayout<SettingsPageContent.Body>.size),
+            ("AgentsView.Body", MemoryLayout<AgentsView.Body>.size),
+            ("SessionsView.Body", MemoryLayout<SessionsView.Body>.size),
+            ("LibraryView.Body", MemoryLayout<LibraryView.Body>.size),
+            ("ProvidersView.Body", MemoryLayout<ProvidersView.Body>.size),
+            ("ProviderDetailView.Body", MemoryLayout<ProviderDetailView.Body>.size),
+            ("AddProviderView.Body", MemoryLayout<AddProviderView.Body>.size),
+            ("RoutingView.Body", MemoryLayout<RoutingView.Body>.size),
+            ("GroupsView.Body", MemoryLayout<GroupsView.Body>.size),
+            ("GatewayView.Body", MemoryLayout<GatewayView.Body>.size),
+            ("UsageView.Body", MemoryLayout<UsageView.Body>.size),
+            ("MaskingView.Body", MemoryLayout<MaskingView.Body>.size),
+            ("PluginsView.Body", MemoryLayout<PluginsView.Body>.size),
+            ("AboutView.Body", MemoryLayout<AboutView.Body>.size),
+            ("MoreView.Body", MemoryLayout<MoreView.Body>.size)
+        ]
+        for (name, bytes) in sizes {
+            print("[BodyFootprint] \(name) = \(bytes) B")
+            XCTAssertLessThan(bytes, 16_384, "\(name) 泛型值类型体积过大 (\(bytes) B)，存在 1MB 主线程栈溢出风险")
+        }
+
+        // 巡检所有业务主页面与重型详情页的真实布局栈深，确保均远低于 1MB 主线程栈上限
+        let config = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: Connection.self, configurations: config)
+        let app = AppModel()
+        app.apply(try makeSampleState())
+
+        var renderTargets: [(String, AnyView)] = AppPage.allCases.map { page in
+            ("AppPage.\(page.rawValue)", AnyView(page.destination.environment(app).modelContainer(container)))
+        }
+        renderTargets.append(("ProviderDetailView", AnyView(NavigationStack { ProviderDetailView(providerID: "claude").environment(app) })))
+        renderTargets.append(("AddProviderView", AnyView(AddProviderView().environment(app).environment(ProvidersViewModel()))))
+        renderTargets.append(("AgentModelsView", AnyView(NavigationStack { AgentModelsView(agentID: "claude").environment(app) })))
+
+        let probeWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        probeWindow.isHidden = false
+        defer {
+            probeWindow.rootViewController = nil
+            probeWindow.isHidden = true
+        }
+
+        for (label, targetView) in renderTargets {
+            var outerMarker = 0
+            let outerSP = withUnsafePointer(to: &outerMarker) { Int(bitPattern: $0) }
+            var deepestDelta = 0
+            let host = UIHostingController(
+                rootView: targetView.overlay(
+                    StackPointerProbe { sp in
+                        deepestDelta = max(deepestDelta, abs(outerSP - sp))
+                    }
+                )
+            )
+            probeWindow.rootViewController = host
+            host.view.frame = probeWindow.bounds
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            XCTAssertGreaterThan(deepestDelta, 0, "\(label) 未触发真实视图挂载采样")
+            print("[StackDelta] \(label) = \(deepestDelta) B")
+            XCTAssertLessThan(deepestDelta, 384 * 1024, "\(label) 布局栈深过大 (\(deepestDelta) B)，存在真机 1MB 栈溢出风险")
+        }
+    }
 }
 
 private struct StackPointerProbe: UIViewRepresentable {

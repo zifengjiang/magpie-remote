@@ -89,7 +89,7 @@ struct ConnectionListView: View {
                 }
             }
             .task {
-                #if DEBUG
+                #if DEBUG || targetEnvironment(simulator)
                 let env = ProcessInfo.processInfo.environment
                 if env["XCTestConfigurationFilePath"] != nil || env["MAGPIE_DEV_URL"]?.isEmpty == false {
                     return

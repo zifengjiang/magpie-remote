@@ -61,7 +61,7 @@ struct RootView: View {
     /// DEBUG 联调用：`SIMCTL_CHILD_MAGPIE_DEV_URL` / `SIMCTL_CHILD_MAGPIE_DEV_KEY`
     /// 启动时自动创建并激活一个开发连接，免去在模拟器里手输。
     private func devConnectIfNeeded() async {
-        #if DEBUG
+        #if DEBUG || targetEnvironment(simulator)
         guard !devConnectAttempted else { return }
         devConnectAttempted = true
         let env = ProcessInfo.processInfo.environment
