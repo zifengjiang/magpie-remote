@@ -562,6 +562,15 @@ struct LibrarySkillsSection: View {
         }
     }
 
+    private var filteredFoundSkills: [LibraryFoundSkillDTO] {
+        guard !searchText.isEmpty else { return foundSkills }
+        let q = searchText.lowercased()
+        return foundSkills.filter {
+            $0.name.lowercased().contains(q)
+                || ($0.description?.lowercased().contains(q) ?? false)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(spacing: 10) {
@@ -642,10 +651,10 @@ struct LibrarySkillsSection: View {
                 }
             }
 
-            if !foundSkills.isEmpty && searchText.isEmpty {
-                MagpieSectionLabel(title: String(localized: "Agent 现有技能"), detail: "\(foundSkills.count)")
-                VStack(spacing: 0) {
-                    ForEach(Array(foundSkills.prefix(15).enumerated()), id: \.element.id) { idx, found in
+            if !filteredFoundSkills.isEmpty {
+                MagpieSectionLabel(title: String(localized: "Agent 现有技能"), detail: "\(filteredFoundSkills.count)")
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(filteredFoundSkills.enumerated()), id: \.element.id) { idx, found in
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(found.name)
@@ -670,7 +679,7 @@ struct LibrarySkillsSection: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
 
-                        if idx < min(foundSkills.count, 15) - 1 {
+                        if idx < filteredFoundSkills.count - 1 {
                             Divider().background(MagpieTheme.borderSubtle).padding(.leading, 14)
                         }
                     }
@@ -769,6 +778,15 @@ struct LibraryServersSection: View {
             $0.name.lowercased().contains(q)
                 || $0.commandLine.lowercased().contains(q)
                 || ($0.note?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    private var filteredFoundServers: [LibraryFoundServerDTO] {
+        guard !searchText.isEmpty else { return foundServers }
+        let q = searchText.lowercased()
+        return foundServers.filter {
+            $0.server.name.lowercased().contains(q)
+                || $0.server.commandLine.lowercased().contains(q)
         }
     }
 
@@ -916,10 +934,10 @@ struct LibraryServersSection: View {
                 }
             }
 
-            if !foundServers.isEmpty && searchText.isEmpty {
-                MagpieSectionLabel(title: String(localized: "Agent 现有 MCP"), detail: "\(foundServers.count)")
-                VStack(spacing: 0) {
-                    ForEach(Array(foundServers.prefix(15).enumerated()), id: \.element.id) { idx, found in
+            if !filteredFoundServers.isEmpty {
+                MagpieSectionLabel(title: String(localized: "Agent 现有 MCP"), detail: "\(filteredFoundServers.count)")
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(filteredFoundServers.enumerated()), id: \.element.id) { idx, found in
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(found.server.name)
@@ -952,7 +970,7 @@ struct LibraryServersSection: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
 
-                        if idx < min(foundServers.count, 15) - 1 {
+                        if idx < filteredFoundServers.count - 1 {
                             Divider().background(MagpieTheme.borderSubtle).padding(.leading, 14)
                         }
                     }

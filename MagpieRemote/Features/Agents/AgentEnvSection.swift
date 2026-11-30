@@ -3,6 +3,29 @@ import UIKit
 
 // MARK: - Agent 详情页的环境变量管理区块与原生运行时开关
 
+private struct AgentEnvErrorBanner: View {
+    let message: String
+    let onRetry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(MagpieTheme.red)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(MagpieTheme.red)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(String(localized: "重试"), action: onRetry)
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.plain)
+                .foregroundStyle(MagpieTheme.accent)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .magpieCard(padding: 0)
+    }
+}
+
 struct AgentEnvSectionView: View {
     @Environment(AppModel.self) private var app
     let agentID: String
@@ -71,7 +94,26 @@ struct AgentEnvSectionView: View {
                         }
                     }
 
-                    if activeVars.isEmpty {
+                    if let err = libraryVM.errorMessage, !err.isEmpty {
+                        AgentEnvErrorBanner(message: err) {
+                            if let client = app.client {
+                                Task { await libraryVM.load(client: client) }
+                            }
+                        }
+                    }
+
+                    if libraryVM.isLoading && libraryVM.library == nil {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(String(localized: "正在加载环境变量…"))
+                                .font(.caption)
+                                .foregroundStyle(MagpieTheme.textMuted)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .magpieCard(padding: 0)
+                    } else if activeVars.isEmpty && libraryVM.library != nil {
                         HStack {
                             Image(systemName: "key.horizontal")
                                 .foregroundStyle(MagpieTheme.textMuted)
@@ -83,7 +125,7 @@ struct AgentEnvSectionView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                         .magpieCard(padding: 0)
-                    } else {
+                    } else if !activeVars.isEmpty {
                         VStack(spacing: 8) {
                             ForEach(activeVars) { item in
                                 AgentEnvVarRow(

@@ -1301,6 +1301,17 @@ struct LibraryHooksSection: View {
         }
     }
 
+    private var filteredFoundHooks: [LibraryFoundHookDTO] {
+        guard !searchText.isEmpty else { return foundHooks }
+        let q = searchText.lowercased()
+        return foundHooks.filter {
+            $0.event.lowercased().contains(q)
+                || $0.agent.lowercased().contains(q)
+                || ($0.matcher?.lowercased().contains(q) ?? false)
+                || $0.commands.contains(where: { $0.lowercased().contains(q) })
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -1337,13 +1348,13 @@ struct LibraryHooksSection: View {
                 }
             }
 
-            if !foundHooks.isEmpty && searchText.isEmpty {
+            if !filteredFoundHooks.isEmpty {
                 MagpieSectionLabel(
                     title: String(localized: "Agent 现有 Hook"),
-                    detail: "\(foundHooks.count)"
+                    detail: "\(filteredFoundHooks.count)"
                 )
-                VStack(spacing: 0) {
-                    ForEach(Array(foundHooks.prefix(25).enumerated()), id: \.element.id) { index, item in
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(filteredFoundHooks.enumerated()), id: \.element.id) { index, item in
                         HStack(spacing: 10) {
                             MagpieIconView(
                                 icon: viewModel.agentIcon(item.agent),
@@ -1388,7 +1399,7 @@ struct LibraryHooksSection: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
 
-                        if index < min(foundHooks.count, 25) - 1 {
+                        if index < filteredFoundHooks.count - 1 {
                             Divider().background(MagpieTheme.borderSubtle).padding(.leading, 48)
                         }
                     }
