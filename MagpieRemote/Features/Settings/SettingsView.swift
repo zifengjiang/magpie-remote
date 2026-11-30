@@ -36,6 +36,32 @@ struct SettingsModalState: Sendable {
     var showingDavsync = false
     var davsyncStatus: JSONValue?
     var davsyncResult: String?
+
+    mutating func openBackupSheet() {
+        pendingBackupPath = nil
+        showingBackupSheet = true
+    }
+
+    mutating func handleBackupExported(path: String?) {
+        backupError = nil
+        guard let path else {
+            pendingBackupPath = nil
+            return
+        }
+        if showingBackupSheet {
+            pendingBackupPath = path
+        } else {
+            pendingBackupPath = nil
+            backupPath = path
+        }
+    }
+
+    mutating func handleBackupSheetDismissed() {
+        if let pending = pendingBackupPath {
+            pendingBackupPath = nil
+            backupPath = pending
+        }
+    }
 }
 
 // MARK: - 设置页主体滚动容器（独立结构体，保持极小值类型体积）
@@ -83,7 +109,7 @@ struct SettingsPageContent: View {
                 SettingsObservabilitySectionView(viewModel: viewModel)
                 SettingsBackupSectionView(
                     backupError: modals.backupError,
-                    onOpenBackup: { modals.showingBackupSheet = true }
+                    onOpenBackup: { modals.openBackupSheet() }
                 )
                 SettingsDavsyncSectionView(
                     davsyncStatus: modals.davsyncStatus,
@@ -241,10 +267,7 @@ private struct SettingsSheetsModifier: ViewModifier {
             .sheet(
                 isPresented: $modals.showingBackupSheet,
                 onDismiss: {
-                    if let pending = modals.pendingBackupPath {
-                        modals.pendingBackupPath = nil
-                        modals.backupPath = pending
-                    }
+                    modals.handleBackupSheetDismissed()
                 }
             ) {
                 BackupExportSheet(
@@ -258,8 +281,7 @@ private struct SettingsSheetsModifier: ViewModifier {
                             includeUsage: usage
                         )
                         if let result {
-                            modals.backupError = nil
-                            modals.pendingBackupPath = result.path
+                            modals.handleBackupExported(path: result.path)
                         } else {
                             modals.backupError = viewModel.errorMessage ?? String(localized: "导出失败")
                         }
@@ -691,7 +713,7 @@ private struct SettingsNetworkSectionView: View {
                 tint: MagpieTheme.green,
                 isOn: SettingsBindings.bool(
                     from: settings,
-                    key: "\u{6B}\u{65}\u{65}\u{70}\u{41}\u{77}\u{61}\u{6B}\u{65}",
+                    key: "keepAwake",
                     fallback: false,
                     onSet: onUpdateBool
                 )
@@ -2066,7 +2088,7 @@ private struct DavsyncSheet: View {
 
 // MARK: - 备份导出面板
 
-private struct BackupExportSheet: View {
+struct BackupExportSheet: View {
     let onExport: (String, Bool, Bool, Bool) async -> BackupExportResultDTO?
 
     @Environment(\.dismiss) private var dismiss
@@ -2111,6 +2133,7 @@ private struct BackupExportSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(String(localized: "取消")) { dismiss() }
+                        .disabled(working)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
@@ -2126,6 +2149,7 @@ private struct BackupExportSheet: View {
                 }
             }
         }
+        .interactiveDismissDisabled(working)
         .presentationDetents([.medium, .large])
     }
 

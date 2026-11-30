@@ -98,7 +98,8 @@ final class SettingsCrashTests: XCTestCase {
         for sheetView in [
             AnyView(ProxiesSheet(viewModel: vm).environment(app)),
             AnyView(SettingsAlertChannelsSheet(viewModel: vm).environment(app)),
-            AnyView(SettingsAgentTuningSheet(viewModel: vm).environment(app))
+            AnyView(SettingsAgentTuningSheet(viewModel: vm).environment(app)),
+            AnyView(BackupExportSheet { _, _, _, _ in nil })
         ] {
             let sheetHost = UIHostingController(rootView: sheetView)
             sheetHost.view.frame = CGRect(x: 0, y: 0, width: 402, height: 700)
@@ -176,6 +177,7 @@ final class SettingsCrashTests: XCTestCase {
           "proxies": null,
           "claudeCache": [{"knob": "cache_ttl"}, {"knob": "subagent_cache_ttl"}],
           "claudeAttribution": "off",
+          "keepAwake": true,
           "codexResetDaysLeast": -5,
           "codexResetDaysMost": 999,
           "codexResetWait": 500,
@@ -190,6 +192,8 @@ final class SettingsCrashTests: XCTestCase {
         XCTAssertEqual(decoded.claudeCacheKnobs?.count, 2)
         XCTAssertEqual(decoded.claudeAttributionRaw, "off")
         XCTAssertEqual(decoded.claudeAttributionOff, false)
+        XCTAssertEqual(decoded.awake, true)
+        XCTAssertEqual(decoded.boolValue(for: "keepAwake"), true)
         XCTAssertEqual(decoded.value(for: "lang"), "zh-CN")
         XCTAssertEqual(decoded.intValue(for: "textSize"), 95)
         XCTAssertEqual(decoded.intValue(for: "dayStart"), 8)
@@ -232,6 +236,39 @@ final class SettingsCrashTests: XCTestCase {
         XCTAssertEqual(partialSettings.proxies?[0].id, "socks5://127.0.0.1:1080")
         XCTAssertEqual(partialSettings.proxies?[1].name, "ssh-1")
         XCTAssertEqual(partialSettings.proxies?[1].isSSH, true)
+    }
+
+    func testBackupExportModalStateHandlesNormalAndEarlyDismissCompletion() {
+        // 1. 常规流程：导出完成时 Sheet 仍处于展示状态，先暂存到 pendingBackupPath，待 onDismiss 再触发 backupPath 弹窗
+        var normalState = SettingsModalState()
+        normalState.openBackupSheet()
+        XCTAssertTrue(normalState.showingBackupSheet)
+        normalState.handleBackupExported(path: "/tmp/magpie-backup-1.zip")
+        XCTAssertEqual(normalState.pendingBackupPath, "/tmp/magpie-backup-1.zip")
+        XCTAssertNil(normalState.backupPath)
+
+        normalState.showingBackupSheet = false
+        normalState.handleBackupSheetDismissed()
+        XCTAssertNil(normalState.pendingBackupPath)
+        XCTAssertEqual(normalState.backupPath, "/tmp/magpie-backup-1.zip")
+
+        // 2. 边界流程：若导出完成前 Sheet 已被关闭（showingBackupSheet == false），应立即直接设置 backupPath 弹窗，绝不滞留在 pendingBackupPath
+        var earlyDismissState = SettingsModalState()
+        earlyDismissState.openBackupSheet()
+        earlyDismissState.showingBackupSheet = false
+        earlyDismissState.handleBackupSheetDismissed()
+        XCTAssertNil(earlyDismissState.backupPath)
+
+        earlyDismissState.handleBackupExported(path: "/tmp/magpie-backup-2.zip")
+        XCTAssertNil(earlyDismissState.pendingBackupPath)
+        XCTAssertEqual(earlyDismissState.backupPath, "/tmp/magpie-backup-2.zip")
+
+        // 用户关闭弹窗后，再次打开并取消备份面板时不应误弹旧路径
+        earlyDismissState.backupPath = nil
+        earlyDismissState.openBackupSheet()
+        earlyDismissState.showingBackupSheet = false
+        earlyDismissState.handleBackupSheetDismissed()
+        XCTAssertNil(earlyDismissState.backupPath)
     }
 
     func testAllFeatureRootAndHeavyViewsStayWithinStackSafeBodyBudget() throws {

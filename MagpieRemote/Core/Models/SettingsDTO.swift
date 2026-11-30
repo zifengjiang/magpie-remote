@@ -251,7 +251,7 @@ struct SettingsDTO: Codable, Sendable, Hashable {
         case routerAllTools, routerNoCode, requestArchiveMB, trayAnthropicMark
         case version, gateway, dir
         case barkKeySet, barkServer, barkDaily, telegramChat, telegramSet, discordSet
-        case awake = "\u{6B}\u{65}\u{65}\u{70}\u{41}\u{77}\u{61}\u{6B}\u{65}"
+        case awake = "keepAwake"
         case fullContext, codexAgentsV1, trayUsageEvery, quotaReads, plainNames, gpuRendering, inContainer
         case otel
     }
@@ -364,7 +364,7 @@ extension SettingsDTO {
         case "fullContext": return fullContext
         case "codexAgentsV1": return codexAgentsV1
         case "bareModelIDs": return bareModelIDs
-        case "\u{6B}\u{65}\u{65}\u{70}\u{41}\u{77}\u{61}\u{6B}\u{65}": return awake
+        case "keepAwake": return awake
         default: return nil
         }
     }
