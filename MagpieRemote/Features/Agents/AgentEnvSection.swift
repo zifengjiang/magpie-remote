@@ -57,7 +57,7 @@ struct AgentEnvSectionView: View {
 
     var body: some View {
         Group {
-            if isSupported || !activeVars.isEmpty {
+            if isSupported || !activeVars.isEmpty || (libraryVM.errorMessage?.isEmpty == false) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
                         MagpieSectionLabel(

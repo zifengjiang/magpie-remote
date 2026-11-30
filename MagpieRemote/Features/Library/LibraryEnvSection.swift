@@ -157,10 +157,14 @@ private struct LibraryEnvPresentationsModifier: ViewModifier {
                     displayName: { viewModel.agentName($0) },
                     displayIcon: { viewModel.agentIcon($0) }
                 ) { pairs, agents in
-                    guard let client = app.client else { return false }
-                    var allOK = true
+                    guard let client = app.client else {
+                        return (false, String(localized: "未连接"), pairs)
+                    }
+                    var failures: [String] = []
+                    var failedPairs: [(key: String, value: String)] = []
                     for pair in pairs {
-                        let existingOld = envVars.contains(where: { $0.name == pair.key }) ? pair.key : ""
+                        let currentVars = viewModel.library?.env ?? []
+                        let existingOld = currentVars.contains(where: { $0.name == pair.key }) ? pair.key : ""
                         let ok = await viewModel.saveEnv(
                             client: client,
                             old: existingOld,
@@ -168,9 +172,18 @@ private struct LibraryEnvPresentationsModifier: ViewModifier {
                             value: pair.value,
                             agents: agents
                         )
-                        if !ok { allOK = false }
+                        if !ok {
+                            let reason = viewModel.errorMessage ?? String(localized: "保存失败")
+                            failures.append("\(pair.key): \(reason)")
+                            failedPairs.append(pair)
+                        }
                     }
-                    return allOK
+                    if !failures.isEmpty {
+                        let summary = failures.joined(separator: "\n")
+                        viewModel.errorMessage = summary
+                        return (false, summary, failedPairs)
+                    }
+                    return (true, nil, [])
                 }
             }
             .alert(
@@ -678,18 +691,19 @@ struct LibraryEnvBulkImportSheet: View {
     let envAgents: [LibraryEnvAgentDTO]
     let displayName: (String) -> String
     let displayIcon: (String) -> String?
-    let onImport: ([(key: String, value: String)], [String]) async -> Bool
+    let onImport: ([(key: String, value: String)], [String]) async -> (Bool, String?, [(key: String, value: String)])
 
     @Environment(\.dismiss) private var dismiss
     @State private var rawText = ""
     @State private var selectedAgents: Set<String>
     @State private var working = false
+    @State private var errorMessage: String?
 
     init(
         envAgents: [LibraryEnvAgentDTO],
         displayName: @escaping (String) -> String,
         displayIcon: @escaping (String) -> String?,
-        onImport: @escaping ([(key: String, value: String)], [String]) async -> Bool
+        onImport: @escaping ([(key: String, value: String)], [String]) async -> (Bool, String?, [(key: String, value: String)])
     ) {
         self.envAgents = envAgents
         self.displayName = displayName
@@ -754,6 +768,14 @@ struct LibraryEnvBulkImportSheet: View {
                         }
                     }
                 }
+
+                if let errorMessage, !errorMessage.isEmpty {
+                    Section {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(MagpieTheme.red)
+                    }
+                }
             }
             .navigationTitle(String(localized: "导入 .env"))
             .navigationBarTitleDisplayMode(.inline)
@@ -764,10 +786,18 @@ struct LibraryEnvBulkImportSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         working = true
+                        errorMessage = nil
                         Task {
-                            let ok = await onImport(parsedPairs, Array(selectedAgents).sorted())
+                            let (ok, err, remaining) = await onImport(parsedPairs, Array(selectedAgents).sorted())
                             working = false
-                            if ok { dismiss() }
+                            if ok {
+                                dismiss()
+                            } else {
+                                errorMessage = err ?? String(localized: "部分变量导入失败")
+                                if !remaining.isEmpty && remaining.count < parsedPairs.count {
+                                    rawText = remaining.map { Self.formatEnvLine(key: $0.key, value: $0.value) }.joined(separator: "\n")
+                                }
+                            }
                         }
                     } label: {
                         if working {
@@ -780,6 +810,22 @@ struct LibraryEnvBulkImportSheet: View {
                 }
             }
         }
+    }
+
+    private static func formatEnvLine(key: String, value: String) -> String {
+        var escaped = "\""
+        for ch in value {
+            switch ch {
+            case "\\": escaped.append("\\\\")
+            case "\"": escaped.append("\\\"")
+            case "\n": escaped.append("\\n")
+            case "\r": escaped.append("\\r")
+            case "\t": escaped.append("\\t")
+            default: escaped.append(ch)
+            }
+        }
+        escaped.append("\"")
+        return "\(key)=\(escaped)"
     }
 }
 
