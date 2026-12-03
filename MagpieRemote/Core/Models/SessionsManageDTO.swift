@@ -138,3 +138,35 @@ struct SessionReadSourceDTO: Codable, Sendable, Hashable, Identifiable {
         case isNew = "new"
     }
 }
+
+/// `POST /api/sessions/relocate-claude` 请求体与结果（`sessions.ClaudeRelocation`）。
+struct ClaudeRelocationRequestDTO: Encodable, Sendable {
+    var from: String
+    var to: String
+    var wsl: String?
+    var token: String?
+}
+
+struct ClaudeRelocationResultDTO: Codable, Sendable, Hashable {
+    var from: String
+    var to: String
+    var wsl: String?
+    var sessions: Int
+    var files: Int
+    var bytes: Int64
+    var token: String
+    var backup: String?
+}
+
+/// `GET /api/sessions/stats` 响应体（按天/Agent 统计概览）。
+struct SessionsStatsResponseDTO: Codable, Sendable {
+    var days: [SessionStatsDayDTO]?
+    var agents: [String: String]?
+}
+
+struct SessionStatsDayDTO: Codable, Sendable, Hashable {
+    var date: String?
+    var sessions: Int?
+    var cost: Double?
+    var tokens: Int64?
+}

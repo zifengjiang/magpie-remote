@@ -38,6 +38,7 @@ final class UsageViewModel {
     var sessions: [SessionDTO] = []
     var context: UsageContextDTO?
     var tune: TuneStateDTO?
+    var archiveState: ArchiveStateDTO?
 
     var period = "today"
     var tab: UsageTab = .overview
@@ -668,5 +669,39 @@ final class UsageViewModel {
         case "all": return String(localized: "全部")
         default: return period
         }
+    }
+
+    /// 切换请求报文归档开关（`POST /api/settings/archive`）。
+    func toggleArchive(client: MagpieAPIClient, on: Bool) async -> ArchiveStateDTO? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            struct Body: Encodable { let On: Bool }
+            let state = try await client.send(
+                try Endpoint.post("/api/settings/archive", body: Body(On: on)),
+                as: ArchiveStateDTO.self
+            )
+            self.archiveState = state
+            MagpieHaptics.success()
+            return state
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    /// 获取单个会话的上下文明细（`GET /api/context/session`）。
+    func fetchSessionContext(client: MagpieAPIClient, agent: String, id: String) async -> JSONValue? {
+        struct Res: Decodable { var session: JSONValue? }
+        let res = try? await client.send(
+            .get("/api/context/session", query: [
+                URLQueryItem(name: "agent", value: agent),
+                URLQueryItem(name: "id", value: id)
+            ]),
+            as: Res.self,
+            timeout: 30
+        )
+        return res?.session
     }
 }

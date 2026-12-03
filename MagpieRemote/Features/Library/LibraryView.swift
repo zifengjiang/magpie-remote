@@ -36,6 +36,7 @@ struct LibraryView: View {
         case pi
         case rtk
         case bili
+        case browser
 
         var id: String { rawValue }
 
@@ -54,6 +55,7 @@ struct LibraryView: View {
             case .pi: return "Pi"
             case .rtk: return "RTK"
             case .bili: return "billion"
+            case .browser: return String(localized: "浏览器")
             }
         }
 
@@ -72,6 +74,7 @@ struct LibraryView: View {
             case .pi: return "terminal"
             case .rtk: return "arrow.triangle.branch"
             case .bili: return "rectangle.stack.fill"
+            case .browser: return "safari.fill"
             }
         }
     }
@@ -304,6 +307,8 @@ private struct LibraryActiveSectionView: View {
             LibraryRTKSection().environment(piRTK)
         case .bili:
             LibraryBiliSection().environment(piRTK)
+        case .browser:
+            LibraryBrowserSection().environment(piRTK)
         }
     }
 }
@@ -429,6 +434,7 @@ private struct LibraryTabStrip: View {
         case .pi: return piRTK.piView?.pis.count
         case .rtk: return piRTK.rtk?.agents?.count
         case .bili: return piRTK.bili?.agents?.count
+        case .browser: return piRTK.browserState?.connected == true ? 1 : nil
         }
     }
 }

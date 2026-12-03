@@ -217,6 +217,20 @@ struct BiliSavedDTO: Codable, Sendable {
     }
 }
 
+/// `GET /api/library/browser` 与 `POST /api/library/browser/setup` 响应体（`browserJSON`）。
+struct LibraryBrowserStateDTO: Codable, Sendable, Hashable {
+    var dir: String?
+    var written: Bool?
+    var version: String?
+    var connected: Bool?
+    var `extension`: String?
+    var browser: String?
+    var drag: Bool?
+    var away: Bool?
+    var outdated: Bool?
+    var revealError: String?
+}
+
 // MARK: - ViewModel
 @Observable
 @MainActor
@@ -224,6 +238,7 @@ final class PiRTKViewModel {
     var piView: PiViewDTO?
     var rtk: RTKViewDTO?
     var bili: BiliViewDTO?
+    var browserState: LibraryBrowserStateDTO?
     var isLoading = false
     var isWorking = false
     var errorMessage: String?
@@ -434,6 +449,30 @@ final class PiRTKViewModel {
             if let updated = try? JSONDecoder().decode(BiliViewDTO.self, from: resData) {
                 bili = updated
             }
+            MagpieHaptics.success()
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    // MARK: Browser Extension
+    func loadBrowser(client: MagpieAPIClient) async {
+        do {
+            browserState = try await client.send(.get("/api/library/browser"), as: LibraryBrowserStateDTO.self)
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    func setupBrowser(client: MagpieAPIClient) async {
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            browserState = try await client.send(
+                Endpoint.post("/api/library/browser/setup"),
+                as: LibraryBrowserStateDTO.self
+            )
             MagpieHaptics.success()
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription

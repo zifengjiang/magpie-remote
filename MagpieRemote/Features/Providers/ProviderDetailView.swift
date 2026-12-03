@@ -307,7 +307,11 @@ struct ProviderDetailView: View {
         )) {
             if let modelID = settingsModelID {
                 ProviderModelSettingsSheet(
+                    providerID: providerID,
                     modelID: modelID,
+                    picksUpstream: provider?.picksUpstream == true,
+                    currentUpstream: app.state?.settings?.modelUpstreams?["\(providerID)/\(modelID)"] ?? "",
+                    viewModel: activeVM,
                     name: settingsModelName,
                     context: settingsModelContext,
                     output: settingsModelOutput,
@@ -1574,13 +1578,38 @@ struct ProviderDetailView: View {
 
                 if let wait = provider.agyWait {
                     rowDivider
-                    HStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "hourglass.badge.plus")
                             .foregroundStyle(MagpieTheme.amber)
-                        Text(String(localized: "等待 \(wait.app ?? "应用") 退出后再从 \(wait.from ?? "—") 切到 \(wait.to ?? "—")"))
+                        Text(AgySwitchMessage.describe(wait: wait))
                             .font(.caption2)
                             .foregroundStyle(MagpieTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
+
+                if let pick = activeVM.agyPickNotice,
+                   provider.accountAgent == "agy-cli" || provider.id == "agy-cli" {
+                    rowDivider
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: pick.restarted == true ? "checkmark.circle.fill" : "clock.arrow.2.circlepath")
+                            .foregroundStyle(pick.restarted == true ? MagpieTheme.green : MagpieTheme.amber)
+                        Text(AgySwitchMessage.describe(pick: pick))
+                            .font(.caption2)
+                            .foregroundStyle(MagpieTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button {
+                            activeVM.agyPickNotice = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(MagpieTheme.textMuted)
+                        }
+                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -3085,7 +3114,11 @@ struct ProviderDetailView: View {
 
 // MARK: - 单个模型的设置
 private struct ProviderModelSettingsSheet: View {
+    let providerID: String
     let modelID: String
+    let picksUpstream: Bool
+    let currentUpstream: String
+    @Bindable var viewModel: ProvidersViewModel
     let name: String
     let context: String
     let output: String
@@ -3103,6 +3136,8 @@ private struct ProviderModelSettingsSheet: View {
     @State private var working = false
     @State private var errorMessage: String?
     @State private var primed = false
+    @State private var showingModelPrice = false
+    @State private var showingOpenRouterUpstream = false
 
     var body: some View {
         NavigationStack {
@@ -3159,6 +3194,27 @@ private struct ProviderModelSettingsSheet: View {
                     Text(String(localized: "告诉 Agent 这个模型能看图；保存后立即生效。"))
                 }
 
+                Section(String(localized: "扩展配置")) {
+                    Button {
+                        showingModelPrice = true
+                    } label: {
+                        Label(String(localized: "自定义模型单价…"), systemImage: "dollarsign.circle")
+                    }
+                    if picksUpstream {
+                        Button {
+                            showingOpenRouterUpstream = true
+                        } label: {
+                            HStack {
+                                Label(String(localized: "OpenRouter 上游供应商…"), systemImage: "network")
+                                Spacer()
+                                Text(currentUpstream.isEmpty ? String(localized: "自动") : currentUpstream)
+                                    .font(.caption)
+                                    .foregroundStyle(MagpieTheme.textMuted)
+                            }
+                        }
+                    }
+                }
+
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
@@ -3169,6 +3225,17 @@ private struct ProviderModelSettingsSheet: View {
             }
             .navigationTitle(String(localized: "模型设置"))
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showingModelPrice) {
+                ModelPriceSheet(modelID: modelID, viewModel: viewModel)
+            }
+            .sheet(isPresented: $showingOpenRouterUpstream) {
+                OpenRouterEndpointsSheet(
+                    providerID: providerID,
+                    modelID: modelID,
+                    currentUpstream: currentUpstream,
+                    viewModel: viewModel
+                )
+            }
             .scrollContentBackground(.hidden)
             .background(MagpieAuroraBackground())
             .toolbar {

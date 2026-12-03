@@ -264,3 +264,34 @@ enum MemoryKind: String, CaseIterable, Identifiable {
         }
     }
 }
+
+/// `GET /api/memory/claudemem` 响应体（`claudeMemView`）。
+struct ClaudeMemStatusDTO: Codable, Sendable, Hashable {
+    var found: Bool
+    var newCount: Int
+    var error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case found
+        case newCount = "new"
+        case error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.found = (try? c.decode(Bool.self, forKey: .found)) ?? false
+        self.newCount = (try? c.decode(Int.self, forKey: .newCount)) ?? 0
+        self.error = try? c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+/// `POST /api/memory/claudemem` 响应体：包含更新后的 `MemoryResponseDTO` 字段与 `imported` 数量。
+struct ClaudeMemImportResponseDTO: Codable, Sendable {
+    var memories: [MemoryDTO]?
+    var projects: [String: MemoryProjectDTO]?
+    var suggestions: [MemorySuggestionDTO]?
+    var digest: Bool?
+    var digestOmitWhy: Bool?
+    var problem: String?
+    var imported: Int?
+}

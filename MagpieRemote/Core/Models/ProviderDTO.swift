@@ -209,6 +209,7 @@ struct ProviderDTO: Codable, Sendable, Identifiable, Hashable {
     var decidesAPIKind: Bool?
     var takesListOff: Bool?
     var takesModelHeaders: Bool?
+    var picksUpstream: Bool?
     var ready: Bool?
     // 订阅账号（codex / claude / copilot 等登录型 Provider）
     var account: JSONValue?
@@ -389,9 +390,25 @@ struct ProviderDTO: Codable, Sendable, Identifiable, Hashable {
     struct AgyWaitDTO: Codable, Sendable, Hashable {
         var from: String?
         var to: String?
-        var app: String?
+        var app: Bool?
         var pids: [Int]?
-        var plugin: String?
+        var plugin: [Int]?
+        var picked: Bool?
+        var turn: Bool?
+        var quits: Bool?
+    }
+
+    struct AgyPickDTO: Codable, Sendable, Hashable {
+        var to: String
+        var restarted: Bool?
+        var reopened: Bool?
+        var waiting: Bool?
+        var app: Bool?
+        var pids: [Int]?
+        var plugin: [Int]?
+        var turn: Bool?
+        var stillOpen: Bool?
+        var quits: Bool?
     }
 
     struct AccessKeyDTO: Codable, Sendable, Hashable {
@@ -568,6 +585,17 @@ struct PresetRegionDTO: Codable, Sendable, Identifiable, Hashable {
     var label: String { name.isEmpty ? id : name }
 }
 
+/// 账号导入或迁移结果的单条记录（`provider.ImportedAccount`）。
+struct ImportedAccountDTO: Codable, Sendable, Hashable, Identifiable {
+    var user: String
+    var status: String
+    var plan: String?
+    var error: String?
+    var file: Int?
+
+    var id: String { "\(file ?? 0)|\(user)|\(status)" }
+}
+
 /// `GET /api/providers` 响应体
 struct ProvidersResponseDTO: Codable, Sendable {
     var providers: [ProviderDTO]
@@ -577,6 +605,8 @@ struct ProvidersResponseDTO: Codable, Sendable {
     var withdrawn: [WithdrawnPluginDTO]?
     var noNew: [String]?
     var agyMove: [String]?
+    var agyMoved: [ImportedAccountDTO]?
+    var agyPick: ProviderDTO.AgyPickDTO?
     var placed: String?
     var unremoved: [UnremovedProviderDTO]?
 }
@@ -1153,4 +1183,32 @@ struct ProviderDetectionDTO: Codable, Sendable, Identifiable, Hashable {
         case protocolName = "protocol"
         case ok, status, ms, model, error, queued, v1, base
     }
+}
+
+/// 单个模型的百万 Token 定价（USD，`catalog.Price`）。
+struct ModelPriceSpecDTO: Codable, Sendable, Hashable {
+    var input: Double
+    var output: Double
+    var cacheRead: Double
+    var cacheWrite: Double
+    var cacheWrite1h: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case input, output
+        case cacheRead = "cache_read"
+        case cacheWrite = "cache_write"
+        case cacheWrite1h = "cache_write_1h"
+    }
+}
+
+/// `GET/POST /api/model-price` 响应体。
+struct ModelPriceResponseDTO: Codable, Sendable, Hashable {
+    var model: String
+    var price: ModelPriceSpecDTO?
+    var maker: ModelPriceSpecDTO?
+}
+
+/// `POST /api/local-hosts` 响应体：检测主机是否属于本机或局域网。
+struct LocalHostsResponseDTO: Codable, Sendable, Hashable {
+    var local: [String: Bool]
 }

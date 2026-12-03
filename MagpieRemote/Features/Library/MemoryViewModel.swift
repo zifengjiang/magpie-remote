@@ -8,6 +8,8 @@ final class MemoryViewModel {
     var data: MemoryResponseDTO?
     var distill: MemoryDistillDTO?
     var semantic: MemorySemanticDTO?
+    var claudeMem: ClaudeMemStatusDTO?
+    var claudeMemNotice: String?
     var stats: MemoryStatsDTO?
     var statsDays = 7
     var isLoadingStats = false
@@ -190,6 +192,35 @@ final class MemoryViewModel {
         guard let path = comps.string else { return }
         if let res = try? await client.send(.get(path), as: MemoryRankDTO.self) {
             rankedIDs = res.ids ?? []
+        }
+    }
+
+    // MARK: - Claude Mem 导入
+
+    func loadClaudeMem(client: MagpieAPIClient) async {
+        if let res = try? await client.send(.get("/api/memory/claudemem"), as: ClaudeMemStatusDTO.self) {
+            claudeMem = res
+        }
+    }
+
+    func importClaudeMem(client: MagpieAPIClient) async {
+        isSaving = true
+        errorMessage = nil
+        claudeMemNotice = nil
+        defer { isSaving = false }
+        do {
+            let res = try await client.send(
+                Endpoint.post("/api/memory/claudemem"),
+                as: ClaudeMemImportResponseDTO.self,
+                timeout: 60
+            )
+            await load(client: client)
+            await loadClaudeMem(client: client)
+            let count = res.imported ?? 0
+            claudeMemNotice = String(localized: "已从 claude-mem 导入 \(count) 条新记忆至待审核。")
+            MagpieHaptics.success()
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
     }
 

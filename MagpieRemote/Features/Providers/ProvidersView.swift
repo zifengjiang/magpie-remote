@@ -10,7 +10,9 @@ struct ProvidersView: View {
     @State private var showingAddSheet = false
     @State private var isOffExpanded = true
     @State private var showingOrderSheet = false
+    @State private var showingDisabledModels = false
     @State private var testMessage: String?
+    @AppStorage("magpie.agyMoveHidden") private var agyMoveHiddenIDs = ""
     @Namespace private var zoomNamespace
 
     private var activeProviders: [ProviderDTO] {
@@ -75,9 +77,39 @@ struct ProvidersView: View {
                         .magpieCard(padding: 12)
                     }
 
+                    // 一键迁移已下架 Antigravity 账号到本地 agy-cli（upstream agyMove）
+                    let agyMoveIDs = viewModel.agyMove.joined(separator: ",")
+                    let showAgyMove = !viewModel.agyMove.isEmpty && (
+                        agyMoveHiddenIDs != agyMoveIDs ||
+                        viewModel.agyMoveBusy ||
+                        viewModel.agyMoveError != nil ||
+                        viewModel.agyMoveNotice != nil
+                    )
+                    if showAgyMove {
+                        agyMoveBanner(idsSignature: agyMoveIDs)
+                    } else if let notice = viewModel.agyMoveNotice {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(MagpieTheme.green)
+                            Text(notice)
+                                .font(.caption)
+                                .foregroundStyle(MagpieTheme.textPrimary)
+                            Spacer(minLength: 0)
+                            Button {
+                                viewModel.agyMoveNotice = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(MagpieTheme.textMuted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .magpieCard(padding: 12)
+                    }
+
                     // 已下架旧插件迁移提醒（upstream withdrawn）
                     if !viewModel.withdrawn.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
                                 Image(systemName: "exclamationmark.circle.fill")
                                     .foregroundStyle(MagpieTheme.amber)
@@ -88,14 +120,35 @@ struct ProvidersView: View {
                             ForEach(viewModel.withdrawn) { item in
                                 let label = item.name ?? item.id
                                 let replacement = item.instead ?? item.insteadId
-                                Text(
-                                    replacement != nil
-                                        ? String(localized: "\(label) 已下架，建议改用 \(replacement!)。")
-                                        : String(localized: "\(label) 已下架，请在 Plugins 页停用或移除。")
-                                )
-                                .font(.caption2)
-                                .foregroundStyle(MagpieTheme.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    if item.beside == true, let insteadName = replacement {
+                                        Text(String(localized: "\(insteadName) 已接管你的账号，可停用旧插件 \(label)。"))
+                                            .font(.caption2)
+                                            .foregroundStyle(MagpieTheme.textSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        if let spec = item.spec, !spec.isEmpty {
+                                            Button {
+                                                guard let client = app.client else { return }
+                                                Task { await viewModel.disableWithdrawnPlugin(client: client, spec: spec) }
+                                            } label: {
+                                                Text(String(localized: "停用 \(label)"))
+                                                    .font(.caption.weight(.semibold))
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .disabled(viewModel.isOperating)
+                                        }
+                                    } else {
+                                        Text(
+                                            replacement != nil
+                                                ? String(localized: "\(label) 已下架，建议改用 \(replacement!)。即使改用内置本地运行，在其他 Agent 中复用账号仍可能触发封号风险。")
+                                                : String(localized: "\(label) 已下架，请在 Plugins 页停用或移除。")
+                                        )
+                                        .font(.caption2)
+                                        .foregroundStyle(MagpieTheme.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -212,6 +265,11 @@ struct ProvidersView: View {
                         } label: {
                             Label(String(localized: "调整提供方顺序"), systemImage: "arrow.up.arrow.down")
                         }
+                        Button {
+                            showingDisabledModels = true
+                        } label: {
+                            Label(String(localized: "全局禁用模型…"), systemImage: "nosign")
+                        }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
@@ -228,6 +286,9 @@ struct ProvidersView: View {
             .sheet(isPresented: $showingAddSheet) {
                 AddProviderView()
                     .environment(viewModel)
+            }
+            .sheet(isPresented: $showingDisabledModels) {
+                DisabledModelsSheet(viewModel: viewModel)
             }
             .sheet(isPresented: $showingOrderSheet) {
                 MagpieOrderSheet(
@@ -353,6 +414,76 @@ struct ProvidersView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .magpieCard(padding: 0, cornerRadius: 14)
+    }
+
+    // MARK: - Antigravity 迁移至 agy-cli 提示卡片
+    @ViewBuilder
+    private func agyMoveBanner(idsSignature: String) -> some View {
+        let namedUsers = viewModel.agyMove.filter { !$0.isEmpty }
+        let hasAgyCLILogins = viewModel.providers.contains {
+            ($0.id == "agy-cli" || $0.accountAgent == "agy-cli") && !$0.accountLogins.isEmpty
+        }
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .foregroundStyle(MagpieTheme.accent)
+                Text(String(localized: "Antigravity 账号可迁移至 Antigravity (local agy CLI)"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(MagpieTheme.textPrimary)
+            }
+
+            if let err = viewModel.agyMoveError {
+                Text(err)
+                    .font(.caption2)
+                    .foregroundStyle(MagpieTheme.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                let userDesc = namedUsers.isEmpty
+                    ? String(localized: "\(viewModel.agyMove.count) 个账号")
+                    : namedUsers.joined(separator: "、")
+                Text(
+                    hasAgyCLILogins
+                        ? String(localized: "\(userDesc) 可直接保留登录态迁入。")
+                        : String(localized: "\(userDesc) 可直接保留登录态迁入。迁入后仍由本地 agy 运行，但请留意 Google 对外部调用账号的封控风险。")
+                )
+                    .font(.caption2)
+                    .foregroundStyle(MagpieTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    guard let client = app.client else { return }
+                    Task { await viewModel.moveToAgy(client: client) }
+                } label: {
+                    if viewModel.agyMoveBusy {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text(String(localized: "正在安装 agy 并校验各账号…"))
+                        }
+                    } else {
+                        Text(viewModel.agyMoveError != nil ? String(localized: "重试") : String(localized: "立即迁移"))
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(viewModel.agyMoveBusy)
+
+                Button(String(localized: "暂不提示")) {
+                    agyMoveHiddenIDs = idsSignature
+                    viewModel.agyMoveError = nil
+                }
+                .font(.caption)
+                .buttonStyle(.plain)
+                .foregroundStyle(MagpieTheme.textMuted)
+                .disabled(viewModel.agyMoveBusy)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .magpieCard(padding: 12)
     }
 }
 

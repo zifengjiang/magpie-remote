@@ -11,6 +11,8 @@ final class AgentsViewModel {
     var quotas: [QuotaItemDTO] = []
     var groups: [GroupDTO] = []
     var usageAgents: [UsageGroupDTO] = []
+    var modelSpeeds: [String: ModelSpeedDTO] = [:]
+    var modelLoads = ModelLoadsSnapshot()
     var isLoadingPanels = false
 
     /// 为某 Agent 的某字段选值（核心「选模型」动作），成功后应用返回的最新 state。
@@ -154,6 +156,57 @@ final class AgentsViewModel {
                 as: StateDTO.self
             )
             app.apply(newState)
+            return true
+        } catch {
+            saveError = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    /// 加载模型近 7 日实测速度（`/api/model-speeds`）与插件实时负载（`/api/model-loads`）。
+    func loadSpeedsAndLoads(client: MagpieAPIClient) async {
+        async let speedsTask: [String: ModelSpeedDTO]? = try? client.send(
+            .get("/api/model-speeds"),
+            as: [String: ModelSpeedDTO].self,
+            timeout: 15
+        )
+        async let loadsTask: [String: JSONValue]? = try? client.send(
+            .get("/api/model-loads"),
+            as: [String: JSONValue].self,
+            timeout: 15
+        )
+        if let speeds = await speedsTask {
+            self.modelSpeeds = speeds
+        }
+        if let rawLoads = await loadsTask {
+            self.modelLoads = ModelLoadsSnapshot.parse(from: rawLoads)
+        }
+    }
+
+    /// 切换某个 Agent 模型的 Fast / UltraFast 优先级档位（`POST /api/agent-fast`）。
+    func setAgentFast(
+        client: MagpieAPIClient,
+        app: AppModel,
+        forAgent: String,
+        ref: String,
+        fast: Bool,
+        ultra: Bool
+    ) async -> Bool {
+        isSaving = true
+        saveError = nil
+        defer { isSaving = false }
+        do {
+            struct FastBody: Encodable {
+                let For: String
+                let Ref: String
+                let Fast: Bool
+                let Ultra: Bool
+            }
+            _ = try await client.sendData(
+                try Endpoint.post("/api/agent-fast", body: FastBody(For: forAgent, Ref: ref, Fast: fast, Ultra: ultra))
+            )
+            await app.refresh()
+            MagpieHaptics.light()
             return true
         } catch {
             saveError = (error as? APIError)?.errorDescription ?? error.localizedDescription

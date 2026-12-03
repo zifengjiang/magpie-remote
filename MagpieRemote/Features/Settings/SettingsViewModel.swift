@@ -449,6 +449,252 @@ final class SettingsViewModel {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
     }
+
+    // MARK: - 配置修复 / 备份导入 / 安全证书 / 隐私模型 / 远程节点 / 公告与许可
+
+    func repairConfig(client: MagpieAPIClient) async -> Bool {
+        isSaving = true
+        errorMessage = nil
+        actionNotice = nil
+        defer { isSaving = false }
+        do {
+            let data = try await client.sendData(Endpoint.post("/api/config/repair"), timeout: 60)
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               obj["canceled"] as? Bool == true {
+                actionNotice = String(localized: "已在服务端取消权限修复。")
+                return false
+            }
+            actionNotice = String(localized: "配置目录权限已修复。")
+            await load(client: client)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func importBackup(
+        client: MagpieAPIClient,
+        base64Data: String,
+        passphrase: String,
+        agents: Bool,
+        library: Bool,
+        skills: Bool,
+        mcp: Bool,
+        memory: Bool,
+        usage: Bool,
+        signIns: Bool,
+        agentFiles: Bool
+    ) async -> Bool {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            struct Body: Encodable {
+                let Data: String
+                let Pass: String
+                let Agents: Bool
+                let Library: Bool
+                let Skills: Bool
+                let MCP: Bool
+                let Memory: Bool
+                let Usage: Bool
+                let SignIns: Bool
+                let AgentFiles: Bool
+            }
+            let body = Body(
+                Data: base64Data,
+                Pass: passphrase,
+                Agents: agents,
+                Library: library,
+                Skills: skills,
+                MCP: mcp,
+                Memory: memory,
+                Usage: usage,
+                SignIns: signIns,
+                AgentFiles: agentFiles
+            )
+            _ = try await client.sendData(try Endpoint.post("/api/backup/import", body: body), timeout: 120)
+            await load(client: client)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func loadHTTPS(client: MagpieAPIClient) async -> HTTPSStateDTO? {
+        try? await client.send(.get("/api/settings/https"), as: HTTPSStateDTO.self)
+    }
+
+    func setHTTPS(client: MagpieAPIClient, on: Bool) async -> HTTPSStateDTO? {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            struct Body: Encodable { let On: Bool }
+            let res = try await client.send(
+                try Endpoint.post("/api/settings/https", body: Body(On: on)),
+                as: HTTPSStateDTO.self
+            )
+            MagpieHaptics.success()
+            return res
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func setMTLS(client: MagpieAPIClient, on: Bool) async -> Bool {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            struct Body: Encodable { let On: Bool }
+            let data = try await client.sendData(try Endpoint.post("/api/settings/mtls", body: Body(On: on)))
+            try applySettingsResponse(data)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func issueMTLS(client: MagpieAPIClient, name: String) async -> String? {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            struct Body: Encodable { let Name: String }
+            let data = try await client.sendData(try Endpoint.post("/api/settings/mtls/issue", body: Body(Name: name)))
+            try applySettingsResponse(data)
+            MagpieHaptics.success()
+            return settings?.mtlsSaved ?? "~/Downloads"
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func revokeMTLS(client: MagpieAPIClient, serial: String) async -> Bool {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            struct Body: Encodable { let Serial: String }
+            let data = try await client.sendData(try Endpoint.post("/api/settings/mtls/revoke", body: Body(Serial: serial)))
+            try applySettingsResponse(data)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
+    func loadPasskeys(client: MagpieAPIClient) async -> PasskeysResponseDTO? {
+        try? await client.send(.get("/api/passkeys"), as: PasskeysResponseDTO.self)
+    }
+
+    func removePasskey(client: MagpieAPIClient, id: String) async -> PasskeysResponseDTO? {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            struct Body: Encodable { let id: String }
+            let res = try await client.send(
+                try Endpoint.post("/api/passkeys/remove", body: Body(id: id)),
+                as: PasskeysResponseDTO.self
+            )
+            MagpieHaptics.success()
+            return res
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func loadPrivacyModel(client: MagpieAPIClient) async -> PrivacyModelStateDTO? {
+        try? await client.send(.get("/api/privacy-model"), as: PrivacyModelStateDTO.self)
+    }
+
+    func postPrivacyModel(client: MagpieAPIClient, action: String, model: String = "", score: Double = 0) async -> PrivacyModelStateDTO? {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            struct Body: Encodable {
+                let `do`: String
+                let model: String
+                let score: Double
+            }
+            let res = try await client.send(
+                try Endpoint.post("/api/privacy-model", body: Body(do: action, model: model, score: score)),
+                as: PrivacyModelStateDTO.self,
+                timeout: 60
+            )
+            MagpieHaptics.light()
+            return res
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func loadRemoteConfig(client: MagpieAPIClient) async -> RemoteServerConfigDTO? {
+        try? await client.send(.get("/api/remote"), as: RemoteServerConfigDTO.self)
+    }
+
+    func saveRemoteConfig(client: MagpieAPIClient, url: String, key: String) async -> RemoteServerConfigDTO? {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            struct Body: Encodable { let url: String; let key: String }
+            let res = try await client.send(
+                try Endpoint.post("/api/remote", body: Body(url: url, key: key)),
+                as: RemoteServerConfigDTO.self
+            )
+            MagpieHaptics.success()
+            return res
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func forgetRemoteConfig(client: MagpieAPIClient) async -> RemoteServerConfigDTO? {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            let res = try await client.send(Endpoint.post("/api/remote/forget"), as: RemoteServerConfigDTO.self)
+            MagpieHaptics.success()
+            return res
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func loadServerWhatsNew(client: MagpieAPIClient) async -> ServerWhatsNewDTO? {
+        try? await client.send(
+            .get("/api/whatsnew", query: [URLQueryItem(name: "all", value: "1")]),
+            as: ServerWhatsNewDTO.self
+        )
+    }
+
+    func markWhatsNewSeen(client: MagpieAPIClient) async {
+        _ = try? await client.sendData(Endpoint.post("/api/whatsnew/seen"))
+    }
+
+    func loadNotices(client: MagpieAPIClient) async -> String? {
+        let res = try? await client.send(.get("/api/notices"), as: NoticesResponseDTO.self)
+        return res?.text
+    }
 }
 
 /// 类型擦除的 Encodable 辅助结构

@@ -366,7 +366,11 @@ struct RoutingView: View {
                         Image(systemName: "arrow.triangle.swap")
                             .font(.system(size: 9.5, weight: .bold))
                             .foregroundStyle(MagpieTheme.amber)
-                        Text(String(localized: "改派转移至: \(MagpiePrivacyMask.maskCompositeSubline(moved.to ?? "备用渠道", isMasked: maskAccounts))"))
+                        let target = MagpiePrivacyMask.maskCompositeSubline(
+                            moved.to ?? String(localized: "备用渠道"),
+                            isMasked: maskAccounts
+                        )
+                        Text(String(localized: "改派转移至: \(target)"))
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(MagpieTheme.amber)
                         if let why = moved.why, !why.isEmpty {
@@ -734,7 +738,13 @@ struct RoutingRouteDetailSheet: View {
     let route: GatewayRouteDTO
     var isMasked: Bool = false
     var currency: MagpieCurrency = .usd
+    @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @State private var helperVM = RoutingViewModel()
+    @State private var archivePreview: ArchivePreviewDTO?
+    @State private var replyPreview: PromptReplyDTO?
+    @State private var isLoadingContent = false
+    @State private var contentError: String?
 
     var body: some View {
         NavigationStack {
@@ -757,6 +767,9 @@ struct RoutingRouteDetailSheet: View {
                     // 元数据与调用上下文
                     metaInfoSection
 
+                    // 归档报文与回复内容按需查看
+                    archiveAndReplySection
+
                     // 错误信息（若有）
                     if let error = route.error, !error.isEmpty {
                         errorSection(error)
@@ -775,6 +788,144 @@ struct RoutingRouteDetailSheet: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var archiveAndReplySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(String(localized: "归档报文与回复"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(MagpieTheme.textPrimary)
+                Spacer()
+                if isLoadingContent {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    loadReply()
+                } label: {
+                    Label(String(localized: "查看回复"), systemImage: "text.bubble")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isLoadingContent)
+
+                if let archiveRef = route.archive, !archiveRef.isEmpty {
+                    Button {
+                        loadArchive(archiveRef)
+                    } label: {
+                        Label(String(localized: "查看归档报文"), systemImage: "archivebox")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isLoadingContent)
+                }
+            }
+
+            if let contentError {
+                Text(contentError)
+                    .font(.caption2)
+                    .foregroundStyle(MagpieTheme.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let reply = replyPreview, let pieces = reply.pieces, !pieces.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(String(localized: "回复片段（来源：\(reply.from ?? "memory")）"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(MagpieTheme.textMuted)
+                    ForEach(pieces) { piece in
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let label = piece.name ?? piece.kind, !label.isEmpty {
+                                Text(label)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(MagpieTheme.accent)
+                            }
+                            if let text = piece.text, !text.isEmpty {
+                                Text(text)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(MagpieTheme.textPrimary)
+                                    .textSelection(.enabled)
+                                    .lineLimit(20)
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(MagpieTheme.cardSecondary, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+
+            if let archive = archivePreview {
+                VStack(alignment: .leading, spacing: 6) {
+                    if archive.large == true {
+                        Text(String(localized: "归档文件过大（\(archive.bytes ?? 0) 字节），请前往桌面端下载完整 JSON。"))
+                            .font(.caption2)
+                            .foregroundStyle(MagpieTheme.amber)
+                    } else {
+                        if let reqBody = archive.request?.body, !reqBody.isEmpty {
+                            Text(String(localized: "请求正文预览"))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(MagpieTheme.textMuted)
+                            Text(String(reqBody.prefix(2000)))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(MagpieTheme.textSecondary)
+                                .textSelection(.enabled)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(MagpieTheme.cardSecondary, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        if let resBody = archive.response?.body, !resBody.isEmpty {
+                            Text(String(localized: "响应正文预览"))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(MagpieTheme.textMuted)
+                            Text(String(resBody.prefix(2000)))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(MagpieTheme.textSecondary)
+                                .textSelection(.enabled)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(MagpieTheme.cardSecondary, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                }
+            }
+        }
+        .magpieCard()
+    }
+
+    private func loadReply() {
+        guard let client = app.client else { return }
+        isLoadingContent = true
+        contentError = nil
+        let day = route.time.map { String($0.prefix(10)) }
+        Task {
+            do {
+                replyPreview = try await helperVM.fetchReply(client: client, routeID: route.id, day: day)
+            } catch {
+                contentError = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            }
+            isLoadingContent = false
+        }
+    }
+
+    private func loadArchive(_ archiveRef: String) {
+        guard let client = app.client else { return }
+        isLoadingContent = true
+        contentError = nil
+        Task {
+            do {
+                archivePreview = try await helperVM.fetchArchive(client: client, archiveRef: archiveRef)
+            } catch {
+                contentError = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            }
+            isLoadingContent = false
         }
     }
 

@@ -1147,4 +1147,135 @@ final class ModelDecodingTests: XCTestCase {
         XCTAssertEqual(grouped.map(\.provider), ["kimi", "codex", "claude", "zai"])
         XCTAssertEqual(grouped.first(where: { $0.provider == "codex" })?.count, 2)
     }
+
+    func testAgyModelsAndSwitchMessages() throws {
+        let providersJSON = """
+        {
+          "providers": [
+            {
+              "id": "agy-cli",
+              "name": "Antigravity CLI",
+              "switchOnly": true,
+              "autoSwitch": true,
+              "agyWait": {
+                "from": "a@x.com",
+                "to": "b@x.com",
+                "app": true,
+                "pids": [101, 202],
+                "plugin": [303],
+                "picked": true,
+                "turn": false,
+                "quits": true
+              }
+            }
+          ],
+          "agyMove": ["old1@x.com", "old2@x.com"],
+          "agyMoved": [
+            {"user": "old1@x.com", "status": "added", "plan": "pro"},
+            {"user": "old2@x.com", "status": "failed", "error": "invalid grant"}
+          ],
+          "agyPick": {
+            "to": "b@x.com",
+            "restarted": true,
+            "reopened": true,
+            "waiting": false,
+            "app": true,
+            "pids": [],
+            "plugin": [],
+            "turn": false,
+            "stillOpen": false,
+            "quits": true
+          }
+        }
+        """.data(using: .utf8)!
+
+        let res = try JSONDecoder().decode(ProvidersResponseDTO.self, from: providersJSON)
+        XCTAssertEqual(res.agyMove, ["old1@x.com", "old2@x.com"])
+        XCTAssertEqual(res.agyMoved?.count, 2)
+        XCTAssertEqual(res.agyMoved?.last?.status, "failed")
+        XCTAssertEqual(res.agyMoved?.last?.error, "invalid grant")
+
+        let pick = try XCTUnwrap(res.agyPick)
+        XCTAssertEqual(pick.to, "b@x.com")
+        XCTAssertEqual(pick.restarted, true)
+        XCTAssertEqual(pick.reopened, true)
+        XCTAssertTrue(AgySwitchMessage.describe(pick: pick).contains("b@x.com"))
+
+        let wait = try XCTUnwrap(res.providers.first?.agyWait)
+        XCTAssertEqual(wait.app, true)
+        XCTAssertEqual(wait.pids, [101, 202])
+        XCTAssertEqual(wait.plugin, [303])
+        XCTAssertEqual(wait.picked, true)
+        XCTAssertEqual(wait.quits, true)
+        XCTAssertTrue(AgySwitchMessage.describe(wait: wait).contains("b@x.com"))
+    }
+
+    func testUpstreamParityModelsDecoding() throws {
+        // 1. ModelSpeedDTO & ModelLoadsSnapshot
+        let speedJSON = #"{"openai/gpt-5": {"ttft": 420, "tps": 85.4, "n": 12}}"#.data(using: .utf8)!
+        let speeds = try JSONDecoder().decode([String: ModelSpeedDTO].self, from: speedJSON)
+        XCTAssertEqual(speeds["openai/gpt-5"]?.ttft, 420)
+        XCTAssertEqual(speeds["openai/gpt-5"]?.compactSummary, "85 tok/s · 420ms")
+
+        let loadsJSON = #"{"provider/m1": 45, "provider/m2": [20, 80], "@tags": {"provider/m1": "fast"}}"#.data(using: .utf8)!
+        let rawLoads = try JSONDecoder().decode([String: JSONValue].self, from: loadsJSON)
+        let loadsSnap = ModelLoadsSnapshot.parse(from: rawLoads)
+        XCTAssertEqual(loadsSnap.loadLabel(for: "provider/m1"), "45%")
+        XCTAssertEqual(loadsSnap.loadLabel(for: "provider/m2"), "20–80%")
+        XCTAssertEqual(loadsSnap.tagLabel(for: "provider/m1"), "fast")
+
+        // 2. ModelPriceResponseDTO & OpenRouterEndpointDTO
+        let priceJSON = """
+        {"model":"claude-sonnet-4","price":{"input":3,"output":15,"cache_read":0.3,"cache_write":3.75},"maker":{"input":3,"output":15,"cache_read":0.3,"cache_write":3.75}}
+        """.data(using: .utf8)!
+        let priceRes = try JSONDecoder().decode(ModelPriceResponseDTO.self, from: priceJSON)
+        XCTAssertEqual(priceRes.price?.cacheWrite, 3.75)
+
+        let orJSON = #"[{"slug":"deepinfra/fp4","name":"DeepInfra","quant":"fp4","context":131072,"input":0.5,"output":1.5}]"#.data(using: .utf8)!
+        let endpoints = try JSONDecoder().decode([OpenRouterEndpointDTO].self, from: orJSON)
+        XCTAssertEqual(endpoints.first?.slug, "deepinfra/fp4")
+
+        // 3. GatewayFixDTO & ClaudeRelocationResultDTO
+        let fixJSON = #"{"ok":false,"reason":"other","version":"0.9.0","port":"3425"}"#.data(using: .utf8)!
+        let fix = try JSONDecoder().decode(GatewayFixDTO.self, from: fixJSON)
+        XCTAssertFalse(fix.ok)
+        XCTAssertTrue(fix.summaryMessage.contains("0.9.0"))
+
+        let relocJSON = #"{"from":"/old","to":"/new","sessions":4,"files":8,"bytes":4096,"token":"abc123","backup":"/bak"}"#.data(using: .utf8)!
+        let reloc = try JSONDecoder().decode(ClaudeRelocationResultDTO.self, from: relocJSON)
+        XCTAssertEqual(reloc.sessions, 4)
+        XCTAssertEqual(reloc.token, "abc123")
+
+        // 4. ClaudeMemStatusDTO, LibraryBrowserStateDTO, BuiltinPluginDTO, PluginPageDTO
+        let cmJSON = #"{"found":true,"new":7}"#.data(using: .utf8)!
+        let cm = try JSONDecoder().decode(ClaudeMemStatusDTO.self, from: cmJSON)
+        XCTAssertEqual(cm.found, true)
+        XCTAssertEqual(cm.newCount, 7)
+
+        let browserJSON = #"{"dir":"~/ext","written":true,"version":"1.2.0","connected":true,"browser":"Chrome","outdated":false}"#.data(using: .utf8)!
+        let br = try JSONDecoder().decode(LibraryBrowserStateDTO.self, from: browserJSON)
+        XCTAssertEqual(br.connected, true)
+
+        let builtinJSON = #"[{"id":"memory","name":"Memory","sub":"Shared memory","on":true,"inUse":2,"use":"2 memories"}]"#.data(using: .utf8)!
+        let builtins = try JSONDecoder().decode([BuiltinPluginDTO].self, from: builtinJSON)
+        XCTAssertEqual(builtins.first?.inUse, 2)
+
+        let pageJSON = #"[{"spec":"pkg-a","name":"Pkg A","key":"pkg-a","title":"Dashboard","titles":{"zh":"仪表盘"},"url":"/p/pkg-a"}]"#.data(using: .utf8)!
+        let pages = try JSONDecoder().decode([PluginPageDTO].self, from: pageJSON)
+        XCTAssertEqual(pages.first?.displayTitle, "仪表盘")
+
+        // 5. HTTPSStateDTO, PrivacyModelStateDTO, ServerWhatsNewDTO
+        let httpsJSON = #"{"on":true,"served":true,"ca":"abcdef","cert":{"from":"magpie","subject":"localhost"}}"#.data(using: .utf8)!
+        let hs = try JSONDecoder().decode(HTTPSStateDTO.self, from: httpsJSON)
+        XCTAssertEqual(hs.served, true)
+        XCTAssertEqual(hs.cert?.from, "magpie")
+
+        let pmJSON = #"{"on":true,"id":"gliner","minScore":0.6,"defaultScore":0.5,"models":[{"id":"gliner","name":"GLiNER","installed":true}]}"#.data(using: .utf8)!
+        let pm = try JSONDecoder().decode(PrivacyModelStateDTO.self, from: pmJSON)
+        XCTAssertEqual(pm.models?.first?.installed, true)
+
+        let wnJSON = #"{"show":true,"current":"1.2.3","releases":[{"version":"1.2.3","body":"Highlights"}]}"#.data(using: .utf8)!
+        let wn = try JSONDecoder().decode(ServerWhatsNewDTO.self, from: wnJSON)
+        XCTAssertEqual(wn.releases?.first?.version, "1.2.3")
+    }
 }

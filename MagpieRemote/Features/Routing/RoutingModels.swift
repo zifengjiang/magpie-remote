@@ -29,6 +29,22 @@ struct GatewayTalliesDTO: Codable, Sendable, Equatable {
     var tokens: Int?
 }
 
+/// `GET /api/context/reply` 响应体（`gateway.PromptReply`）。
+struct PromptReplyDTO: Codable, Sendable, Hashable {
+    var id: Int64?
+    var from: String?
+    var cut: Bool?
+    var pieces: [PromptReplyPieceDTO]?
+}
+
+struct PromptReplyPieceDTO: Codable, Sendable, Identifiable, Hashable {
+    var kind: String?
+    var name: String?
+    var text: String?
+
+    var id: String { "\(kind ?? "")|\(name ?? "")|\(text?.prefix(24) ?? "")" }
+}
+
 /// `GET /api/gateway/trace` 实时长轮询响应
 struct GatewayTraceDTO: Decodable, Sendable {
     var routes: [GatewayRouteDTO]?
@@ -127,6 +143,7 @@ struct GatewayRouteDTO: Decodable, Sendable, Identifiable, Hashable {
     var served: String?
     var firstReasoning: Int64?
     var reasoningHidden: Bool?
+    var archive: String?
     var tries: [GatewayTryDTO]?
     var usage: [GatewayUsageItemDTO]?
 
@@ -140,7 +157,7 @@ struct GatewayRouteDTO: Decodable, Sendable, Identifiable, Hashable {
         case session
         case sessionTitle
         case parentSession = "parent_session"
-        case moved, served, firstReasoning, reasoningHidden, tries, usage
+        case moved, served, firstReasoning, reasoningHidden, archive, tries, usage
     }
 
     init(from decoder: Decoder) throws {
@@ -173,6 +190,7 @@ struct GatewayRouteDTO: Decodable, Sendable, Identifiable, Hashable {
         self.served = try? c.decodeIfPresent(String.self, forKey: .served)
         self.firstReasoning = try? c.decodeIfPresent(Int64.self, forKey: .firstReasoning)
         self.reasoningHidden = try? c.decodeIfPresent(Bool.self, forKey: .reasoningHidden)
+        self.archive = try? c.decodeIfPresent(String.self, forKey: .archive)
         self.tries = try? c.decodeIfPresent([GatewayTryDTO].self, forKey: .tries)
         self.usage = try? c.decodeIfPresent([GatewayUsageItemDTO].self, forKey: .usage)
     }
@@ -770,6 +788,54 @@ final class RoutingViewModel {
                 self.errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
             }
         }
+    }
+
+    // MARK: - 单条路由 / 请求归档 / 回复内容 / 会话标题
+
+    /// `GET /api/gateway/route?id=<id>&day=<day>` 查询单条完整路由决策。
+    func fetchRoute(client: MagpieAPIClient, id: Int64, day: String? = nil) async -> GatewayRouteDTO? {
+        var query = [URLQueryItem(name: "id", value: "\(id)")]
+        if let day, !day.isEmpty {
+            query.append(URLQueryItem(name: "day", value: day))
+        }
+        return try? await client.send(.get("/api/gateway/route", query: query), as: GatewayRouteDTO.self)
+    }
+
+    /// `GET /api/archive?date=<date>&id=<id>` 读取归档的请求/响应预览。
+    func fetchArchive(client: MagpieAPIClient, archiveRef: String) async throws -> ArchivePreviewDTO {
+        let parts = archiveRef.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2 else {
+            throw APIError.decoding(String(localized: "归档引用格式无效"))
+        }
+        return try await client.send(
+            .get("/api/archive", query: [
+                URLQueryItem(name: "date", value: String(parts[0])),
+                URLQueryItem(name: "id", value: String(parts[1]))
+            ]),
+            as: ArchivePreviewDTO.self,
+            timeout: 60
+        )
+    }
+
+    /// `GET /api/context/reply?id=<id>&day=<day>` 获取该请求的回复文本片段。
+    func fetchReply(client: MagpieAPIClient, routeID: Int64, day: String? = nil) async throws -> PromptReplyDTO {
+        var query = [URLQueryItem(name: "id", value: "\(routeID)")]
+        if let day, !day.isEmpty {
+            query.append(URLQueryItem(name: "day", value: day))
+        }
+        return try await client.send(.get("/api/context/reply", query: query), as: PromptReplyDTO.self, timeout: 60)
+    }
+
+    /// `POST /api/gateway/session-titles` 批量查询会话标题。
+    func fetchSessionTitles(client: MagpieAPIClient, sessions: [String]) async -> [String: String] {
+        guard !sessions.isEmpty else { return [:] }
+        struct Body: Encodable { let sessions: [String] }
+        struct Res: Decodable { let titles: [String: String]? }
+        let res = try? await client.send(
+            try Endpoint.post("/api/gateway/session-titles", body: Body(sessions: sessions)),
+            as: Res.self
+        )
+        return res?.titles ?? [:]
     }
 
     // MARK: - 计算指标

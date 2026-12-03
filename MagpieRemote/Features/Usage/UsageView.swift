@@ -141,6 +141,24 @@ struct UsageView: View {
 
                         Divider()
 
+                        let archiveOn = viewModel.archiveState?.on
+                            ?? ((app.state?.settings?.requestArchive == true) || (app.state?.settings?.requestArchiveLocal == true))
+                        Button {
+                            guard let client = app.client else { return }
+                            Task {
+                                if await viewModel.toggleArchive(client: client, on: !archiveOn) != nil {
+                                    await app.refresh()
+                                }
+                            }
+                        } label: {
+                            Label(
+                                archiveOn ? String(localized: "关闭请求归档") : String(localized: "开启请求归档"),
+                                systemImage: archiveOn ? "archivebox.fill" : "archivebox"
+                            )
+                        }
+
+                        Divider()
+
                         Button(role: .destructive) {
                             showingClearConfirm = true
                         } label: {

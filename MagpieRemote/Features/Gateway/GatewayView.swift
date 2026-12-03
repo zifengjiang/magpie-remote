@@ -363,6 +363,85 @@ struct GatewayView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            Divider().background(MagpieTheme.borderSubtle)
+
+            HStack(spacing: 8) {
+                Button {
+                    guard let client = app.client else { return }
+                    Task { _ = await viewModel.restartGateway(client: client) }
+                } label: {
+                    Label(String(localized: "重启网关"), systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(viewModel.isOperating)
+
+                Button {
+                    guard let client = app.client else { return }
+                    Task { _ = await viewModel.takeOverGateway(client: client) }
+                } label: {
+                    Label(String(localized: "接管端口"), systemImage: "arrow.triangle.swap")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(viewModel.isOperating)
+
+                Spacer(minLength: 4)
+
+                Menu {
+                    ForEach([("", String(localized: "自动模式")), ("on", String(localized: "仅网关模式")), ("off", String(localized: "完整模式"))], id: \.0) { value, title in
+                        Button {
+                            guard let client = app.client else { return }
+                            Task {
+                                if await viewModel.setGatewayMode(client: client, mode: value) {
+                                    await app.refresh()
+                                }
+                            }
+                        } label: {
+                            if (app.state?.settings?.gatewayMode ?? viewModel.gatewayMode) == value {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+                    }
+                } label: {
+                    Label(
+                        {
+                            switch app.state?.settings?.gatewayMode ?? viewModel.gatewayMode {
+                            case "on": return String(localized: "仅网关")
+                            case "off": return String(localized: "完整")
+                            default: return String(localized: "自动")
+                            }
+                        }(),
+                        systemImage: "slider.horizontal.3"
+                    )
+                    .font(.caption.weight(.medium))
+                }
+                .disabled(viewModel.isOperating)
+            }
+
+            if let fixNotice = viewModel.gatewayFixNotice {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(MagpieTheme.accent)
+                    Text(fixNotice)
+                        .font(.caption2)
+                        .foregroundStyle(MagpieTheme.textSecondary)
+                    Spacer(minLength: 0)
+                    Button {
+                        viewModel.gatewayFixNotice = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(MagpieTheme.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
         .magpieCard()
     }
