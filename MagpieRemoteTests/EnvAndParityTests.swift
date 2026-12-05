@@ -212,7 +212,7 @@ final class EnvAndParityTests: XCTestCase {
         let complexArgs = [
             "-y",
             "@modelcontextprotocol/server-filesystem",
-            "/Users/me/Project Files",
+            "/workspace/Project Files",
             "",
             #"arg "with" quotes"#,
             #"C:\Program Files\MCP\server.js"#,
@@ -222,10 +222,10 @@ final class EnvAndParityTests: XCTestCase {
         XCTAssertEqual(MCPArgumentSerializer.parse(encoded), complexArgs)
 
         // 手输单引号与反斜杠转义空格同样支持
-        let manual = #"-y '/Users/me/My Vault' /Users/me/Other\ Folder"#
+        let manual = #"-y '/workspace/My Vault' /workspace/Other\ Folder"#
         XCTAssertEqual(
             MCPArgumentSerializer.parse(manual),
-            ["-y", "/Users/me/My Vault", "/Users/me/Other Folder"]
+            ["-y", "/workspace/My Vault", "/workspace/Other Folder"]
         )
     }
 
@@ -585,7 +585,7 @@ final class EnvAndParityTests: XCTestCase {
           "name": "Codex",
           "icon": "codex",
           "title": "Implement full-chain env parity",
-          "cwd": "/Users/dev/project",
+          "cwd": "/workspace/project",
           "resume": "codex resume codex-parent-1",
           "input": 10000,
           "output": 2000,
@@ -614,7 +614,7 @@ final class EnvAndParityTests: XCTestCase {
         XCTAssertEqual(session.subagentCount, 3)
         XCTAssertEqual(session.subagents?.count, 2)
         XCTAssertEqual(session.resume, "codex resume codex-parent-1")
-        XCTAssertEqual(session.cwd, "/Users/dev/project")
+        XCTAssertEqual(session.cwd, "/workspace/project")
 
         // 旧版无 `whole` 字段时回退到自身 input/output/cost
         let plainJSON = """
@@ -790,5 +790,103 @@ final class EnvAndParityTests: XCTestCase {
         let coldCurrency = MagpieCurrency(currencyCode: "cny", fxRate: 0)
         XCTAssertFalse(coldCurrency.isCNY)
         XCTAssertEqual(coldCurrency.formatSummary(14.75), "$14.75")
+    }
+
+    func testGroupMemberOrderSheetMountsCleanly() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.isHidden = false
+        defer {
+            window.rootViewController = nil
+            window.isHidden = true
+        }
+
+        let members = [
+            GroupMemberDTO(id: "anthropic/claude-opus-4-6", ready: true, provider: "anthropic", name: "Anthropic", icon: "anthropic", model: "claude-opus-4-6"),
+            GroupMemberDTO(id: "openrouter/claude-opus-4-6", ready: true, provider: "openrouter", name: "OpenRouter", icon: "openrouter", model: "claude-opus-4-6")
+        ]
+        let sheet = GroupMemberOrderSheet(
+            groupName: "Claude Opus 4.6",
+            initialMembers: members.map(\.id),
+            memberInfo: members,
+            modelCatalog: [],
+            matchedIDs: ["openrouter/claude-opus-4-6"],
+            offIDs: [],
+            weights: ["anthropic/claude-opus-4-6": 2],
+            isAutoOrigin: true,
+            mode: .draft { _ in }
+        )
+        let host = UIHostingController(rootView: sheet)
+        window.rootViewController = host
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        XCTAssertGreaterThan(host.view.bounds.height, 0)
+    }
+
+    func testAgentModelsFilteredSubsetMoveAndAppModelApplyAgentOrderAndMagpieOrderSheet() throws {
+        // 1. AgentModelsViewModel 搜索子集拖动：仅调整匹配槽位，非匹配模型位置保持不动
+        let vm = AgentModelsViewModel()
+        let modelsJSON = """
+        [
+          {"id": "anthropic/claude-opus", "name": "Claude Opus", "provider": "anthropic"},
+          {"id": "openai/gpt-5", "name": "GPT-5", "provider": "openai"},
+          {"id": "anthropic/claude-sonnet", "name": "Claude Sonnet", "provider": "anthropic"},
+          {"id": "deepseek/v4", "name": "DeepSeek V4", "provider": "deepseek"},
+          {"id": "anthropic/claude-haiku", "name": "Claude Haiku", "provider": "anthropic"}
+        ]
+        """.data(using: .utf8)!
+        vm.models = try JSONDecoder().decode([AgentModelDTO].self, from: modelsJSON)
+        vm.ordered = vm.models.map(\.id)
+
+        // 搜索 "claude" 时的可见子集：idx 0=opus, 1=sonnet, 2=haiku；将 idx 2 (haiku) 拖到 idx 0
+        let visible = ["anthropic/claude-opus", "anthropic/claude-sonnet", "anthropic/claude-haiku"]
+        vm.moveOrder(from: IndexSet(integer: 2), to: 0, visibleIDs: visible)
+        XCTAssertEqual(vm.ordered, [
+            "anthropic/claude-haiku",
+            "openai/gpt-5",
+            "anthropic/claude-opus",
+            "deepseek/v4",
+            "anthropic/claude-sonnet"
+        ])
+
+        // 2. AppModel.applyAgentOrder 即时重排 state.agents 并保留未列出项
+        let stateJSON = """
+        {
+          "agents": [
+            {"id": "claude", "name": "Claude Code", "icon": "claudecode-color", "fields": []},
+            {"id": "codex", "name": "Codex", "icon": "codex", "fields": []},
+            {"id": "cursor", "name": "Cursor", "icon": "cursor", "fields": []}
+          ]
+        }
+        """.data(using: .utf8)!
+        let app = AppModel()
+        app.apply(try JSONDecoder().decode(StateDTO.self, from: stateJSON))
+        app.applyAgentOrder(["codex", "claude"])
+        XCTAssertEqual(app.state?.agents.map(\.id), ["codex", "claude", "cursor"])
+
+        // 3. MagpieOrderSheet 真实挂载（含禁用首位警告态）
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.isHidden = false
+        defer {
+            window.rootViewController = nil
+            window.isHidden = true
+        }
+        let sheet = MagpieOrderSheet(
+            title: "调整密钥顺序",
+            sectionHeader: "OpenAI",
+            footerText: "拖动调整顺序",
+            firstItemInvalidMessage: "首位必须启用",
+            items: [
+                MagpieOrderItem(id: "k-off", title: "备用密钥", subtitle: "sk-***1", systemIcon: "key.fill", isDimmed: true, canBeFirst: false),
+                MagpieOrderItem(id: "k-on", title: "主密钥", subtitle: "sk-***2", systemIcon: "key.fill", canBeFirst: true)
+            ],
+            onSave: { _ in nil }
+        )
+        let host = UIHostingController(rootView: sheet)
+        window.rootViewController = host
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        XCTAssertGreaterThan(host.view.bounds.height, 0)
     }
 }

@@ -6,16 +6,39 @@ import UIKit
 /// 统计、账本、热力图、上下文全部来自 `/api/usage*`、`/api/sessions`、`/api/context`。
 struct UsageView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.openURL) private var openURL
     @AppStorage("magpie_mask_accounts") private var maskAccounts = false
 
     @State private var viewModel = UsageViewModel()
     @State private var isCheckingIn = false
     @State private var overviewSort = "tokens"
     @State private var heatMetric = "calls"
-    @State private var selectedRequest: UsageLedgerRowDTO?
+    @State private var activeSheet: ActiveSheet?
     @State private var showingClearConfirm = false
+
+    private enum ActiveSheet: Identifiable {
+        case request(UsageLedgerRowDTO)
+        case quotaOrder
+
+        var id: String {
+            switch self {
+            case .request(let row): return "req:\(row.id)"
+            case .quotaOrder: return "quotaOrder"
+            }
+        }
+    }
+
+    private var displayedQuotas: [QuotaItemDTO] {
+        UsageViewModel.orderedQuotas(viewModel.quotas, by: app.state?.settings?.usageOrder)
+    }
+
+    private var quotaProviders: [(provider: String, sample: QuotaItemDTO, count: Int)] {
+        UsageViewModel.uniqueQuotaProviders(displayedQuotas)
+    }
     @State private var exportPath: String?
     @State private var actionError: String?
+    @State private var pendingCardAction: (quota: QuotaItemDTO, action: QuotaItemDTO.QuotaActionDTO)?
+    @State private var cardActionMessage: String?
 
     // 各种折叠状态
     @State private var isAgentsExpanded = true
@@ -96,6 +119,14 @@ struct UsageView: View {
                             Label(String(localized: "刷新"), systemImage: "arrow.clockwise")
                         }
 
+                        if quotaProviders.count >= 2 {
+                            Button {
+                                activeSheet = .quotaOrder
+                            } label: {
+                                Label(String(localized: "调整额度卡片顺序…"), systemImage: "arrow.up.arrow.down")
+                            }
+                        }
+
                         Button {
                             exportLedger()
                         } label: {
@@ -106,6 +137,24 @@ struct UsageView: View {
                             copyLedgerCSV()
                         } label: {
                             Label(String(localized: "复制账本 CSV"), systemImage: "doc.on.doc")
+                        }
+
+                        Divider()
+
+                        let archiveOn = viewModel.archiveState?.on
+                            ?? ((app.state?.settings?.requestArchive == true) || (app.state?.settings?.requestArchiveLocal == true))
+                        Button {
+                            guard let client = app.client else { return }
+                            Task {
+                                if await viewModel.toggleArchive(client: client, on: !archiveOn) != nil {
+                                    await app.refresh()
+                                }
+                            }
+                        } label: {
+                            Label(
+                                archiveOn ? String(localized: "关闭请求归档") : String(localized: "开启请求归档"),
+                                systemImage: archiveOn ? "archivebox.fill" : "archivebox"
+                            )
                         }
 
                         Divider()
@@ -132,6 +181,39 @@ struct UsageView: View {
                 Button(String(localized: "取消"), role: .cancel) {}
             } message: {
                 Text(String(localized: "此前的调用将不再计入用量页与图表；账本文件仍保留在服务器上，Key 的预算仍按它们计数。"))
+            }
+            .confirmationDialog(
+                pendingCardAction?.action.label ?? "",
+                isPresented: Binding(
+                    get: { pendingCardAction != nil },
+                    set: { if !$0 { pendingCardAction = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let pending = pendingCardAction {
+                    Button(pending.action.label) {
+                        let q = pending.quota
+                        let a = pending.action
+                        pendingCardAction = nil
+                        triggerCardAction(quota: q, action: a)
+                    }
+                }
+                Button(String(localized: "取消"), role: .cancel) { pendingCardAction = nil }
+            } message: {
+                if let confirm = pendingCardAction?.action.confirm {
+                    Text(confirm)
+                }
+            }
+            .alert(
+                String(localized: "操作完成"),
+                isPresented: Binding(
+                    get: { cardActionMessage != nil },
+                    set: { if !$0 { cardActionMessage = nil } }
+                )
+            ) {
+                Button(String(localized: "好"), role: .cancel) { cardActionMessage = nil }
+            } message: {
+                Text(cardActionMessage ?? "")
             }
             .alert(
                 String(localized: "已导出"),
@@ -182,8 +264,35 @@ struct UsageView: View {
                     ProgressView(String(localized: "正在统计用量…"))
                 }
             }
-            .sheet(item: $selectedRequest) { row in
-                UsageRequestDetailSheet(row: row, isMasked: maskAccounts, currency: app.currency)
+            .sheet(item: $activeSheet) { sheet in
+                switch sheet {
+                case .request(let row):
+                    UsageRequestDetailSheet(row: row, isMasked: maskAccounts, currency: app.currency)
+                case .quotaOrder:
+                    MagpieOrderSheet(
+                        title: String(localized: "订阅额度顺序"),
+                        footerText: String(localized: "按住右侧手柄拖动调整订阅额度卡片顺序，与桌面端用量页和菜单栏保持同步。"),
+                        items: quotaProviders.map { entry in
+                            let subtitle = entry.count > 1
+                                ? String(localized: "\(entry.provider) · \(entry.count) 个账号")
+                                : entry.provider
+                            return MagpieOrderItem(
+                                id: entry.provider,
+                                title: MagpiePrivacyMask.maskCompositeSubline(entry.sample.name, isMasked: maskAccounts),
+                                subtitle: subtitle,
+                                icon: entry.sample.icon ?? entry.provider,
+                                iconName: entry.sample.name
+                            )
+                        }
+                    ) { order in
+                        guard let client = app.client else { return String(localized: "未连接到服务器") }
+                        if let updated = await viewModel.arrangeQuotas(client: client, order: order) {
+                            app.syncSettings(updated)
+                            return nil
+                        }
+                        return viewModel.errorMessage ?? String(localized: "保存顺序失败")
+                    }
+                }
             }
         }
     }
@@ -397,8 +506,21 @@ struct UsageView: View {
     private var quotasSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                MagpieSectionLabel(title: String(localized: "订阅额度与余量"), detail: String(localized: "\(viewModel.quotas.count) 个账户"))
+                MagpieSectionLabel(title: String(localized: "订阅额度与余量"), detail: String(localized: "\(displayedQuotas.count) 个账户"))
                 Spacer()
+                if quotaProviders.count >= 2 {
+                    Button {
+                        activeSheet = .quotaOrder
+                    } label: {
+                        Label(String(localized: "调整顺序"), systemImage: "arrow.up.arrow.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(MagpieTheme.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(MagpieTheme.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
                 if viewModel.isWarmingAll {
                     ProgressView().controlSize(.small)
                 } else if warmableAgents.count > 1 {
@@ -453,7 +575,7 @@ struct UsageView: View {
             }
 
             VStack(spacing: 8) {
-                ForEach(Array(viewModel.quotas.enumerated()), id: \.offset) { _, quota in
+                ForEach(Array(displayedQuotas.enumerated()), id: \.offset) { _, quota in
                     quotaCard(quota)
                 }
             }
@@ -463,6 +585,27 @@ struct UsageView: View {
     private func quotaSubtitle(_ quota: QuotaItemDTO) -> String {
         guard let user = quota.user, !user.isEmpty else { return quota.provider }
         return "\(quota.provider) · \(MagpiePrivacyMask.maskAccount(user, isMasked: maskAccounts))"
+    }
+
+    private func triggerCardAction(quota: QuotaItemDTO, action: QuotaItemDTO.QuotaActionDTO) {
+        guard let client = app.client else { return }
+        Task {
+            if let res = await viewModel.runPluginAction(
+                client: client,
+                provider: quota.provider,
+                user: quota.user ?? "",
+                id: action.id
+            ) {
+                if let urlStr = res.url, let url = URL(string: urlStr), url.scheme?.lowercased() == "https" {
+                    openURL(url)
+                }
+                if let msg = res.message, !msg.isEmpty {
+                    cardActionMessage = msg
+                } else if res.url == nil {
+                    cardActionMessage = String(localized: "已完成")
+                }
+            }
+        }
     }
 
     private func quotaCard(_ quota: QuotaItemDTO) -> some View {
@@ -562,6 +705,17 @@ struct UsageView: View {
                                     .foregroundStyle(MagpieTheme.textMuted)
                                     .lineLimit(1)
                             }
+                            if let runsOut = win.runsOut, runsOut > 0,
+                               let runsOutAt = win.runsOutAt, !runsOutAt.isEmpty {
+                                let unitStr = (win.unit?.isEmpty == false) ? " \(win.unit!)" : ""
+                                let amountStr = runsOut.truncatingRemainder(dividingBy: 1) == 0
+                                    ? String(format: "%.0f", runsOut)
+                                    : String(format: "%.1f", runsOut)
+                                Text(String(localized: "将于 \(runsOutAt) 过期 \(amountStr)\(unitStr)"))
+                                    .font(.system(size: 8))
+                                    .foregroundStyle(MagpieTheme.amber)
+                                    .lineLimit(1)
+                            }
                         }
                     }
                 }
@@ -573,6 +727,28 @@ struct UsageView: View {
                     Text(String(localized: "账号已登录就绪"))
                         .font(.system(size: 9.5))
                         .foregroundStyle(MagpieTheme.textSecondary)
+                }
+            }
+
+            if let actions = quota.actions, !actions.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(actions) { action in
+                        Button {
+                            if let confirm = action.confirm, !confirm.isEmpty {
+                                pendingCardAction = (quota, action)
+                            } else {
+                                triggerCardAction(quota: quota, action: action)
+                            }
+                        } label: {
+                            Text(action.label)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(MagpieTheme.accent)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(MagpieTheme.accentSoft, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
@@ -1493,7 +1669,7 @@ struct UsageView: View {
                 LazyVStack(spacing: 8) {
                     ForEach(viewModel.ledgerRows) { row in
                         Button {
-                            selectedRequest = row
+                            activeSheet = .request(row)
                         } label: {
                             ledgerCard(row)
                         }

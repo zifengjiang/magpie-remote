@@ -29,6 +29,10 @@ struct SettingsModalState: Sendable {
     var showingProxies = false
     var showingAlertChannels = false
     var showingAgentTuning = false
+    var showingSecurity = false
+    var showingPrivacyModel = false
+    var showingBackupImport = false
+    var showingServerWhatsNew = false
     var showingBackupSheet = false
     var pendingBackupPath: String?
     var backupPath: String?
@@ -77,7 +81,12 @@ struct SettingsPageContent: View {
                 SettingsServerHeroCard(viewModel: viewModel)
                 SettingsStatusBannersView(
                     errorMessage: viewModel.errorMessage,
-                    actionNotice: viewModel.actionNotice
+                    actionNotice: viewModel.actionNotice,
+                    configBlocked: (viewModel.settings ?? app.state?.settings)?.configBlocked,
+                    onRepairConfig: {
+                        guard let client = app.client else { return }
+                        Task { _ = await viewModel.repairConfig(client: client) }
+                    }
                 )
                 SettingsAppearanceSectionView(
                     viewModel: viewModel,
@@ -94,7 +103,8 @@ struct SettingsPageContent: View {
                     viewModel: viewModel,
                     onUpdateBool: updateBool,
                     onOpenProxies: { modals.showingProxies = true },
-                    onOpenAlertChannels: { modals.showingAlertChannels = true }
+                    onOpenAlertChannels: { modals.showingAlertChannels = true },
+                    onOpenSecurity: { modals.showingSecurity = true }
                 )
                 SettingsModelsSectionView(
                     viewModel: viewModel,
@@ -104,12 +114,14 @@ struct SettingsPageContent: View {
                 )
                 SettingsPrivacySectionView(
                     viewModel: viewModel,
-                    onUpdateBool: updateBool
+                    onUpdateBool: updateBool,
+                    onOpenPrivacyModel: { modals.showingPrivacyModel = true }
                 )
                 SettingsObservabilitySectionView(viewModel: viewModel)
                 SettingsBackupSectionView(
                     backupError: modals.backupError,
-                    onOpenBackup: { modals.openBackupSheet() }
+                    onOpenBackup: { modals.openBackupSheet() },
+                    onOpenImport: { modals.showingBackupImport = true }
                 )
                 SettingsDavsyncSectionView(
                     davsyncStatus: modals.davsyncStatus,
@@ -119,6 +131,7 @@ struct SettingsPageContent: View {
                 SettingsAboutSectionView(
                     viewModel: viewModel,
                     onUpdateString: updateString,
+                    onOpenServerWhatsNew: { modals.showingServerWhatsNew = true },
                     onRequestRestart: { modals.showingRestartConfirm = true },
                     onRequestDisconnect: { modals.showingDisconnect = true }
                 )
@@ -324,6 +337,28 @@ private struct SettingsSheetsModifier: ViewModifier {
                     }
                 )
             }
+            .modifier(SettingsExtendedSheetsModifier(viewModel: viewModel, modals: $modals))
+    }
+}
+
+private struct SettingsExtendedSheetsModifier: ViewModifier {
+    var viewModel: SettingsViewModel
+    @Binding var modals: SettingsModalState
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $modals.showingSecurity) {
+                SettingsSecuritySheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingPrivacyModel) {
+                SettingsPrivacyModelSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingBackupImport) {
+                SettingsBackupImportSheet(viewModel: viewModel)
+            }
+            .sheet(isPresented: $modals.showingServerWhatsNew) {
+                SettingsServerWhatsNewSheet(viewModel: viewModel)
+            }
     }
 }
 
@@ -420,8 +455,29 @@ private struct SettingsServerHeroCard: View {
 private struct SettingsStatusBannersView: View {
     let errorMessage: String?
     let actionNotice: String?
+    let configBlocked: String?
+    let onRepairConfig: () -> Void
 
     var body: some View {
+        if let blocked = configBlocked, !blocked.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.trianglebadge.exclamationmark.fill")
+                        .foregroundStyle(MagpieTheme.amber)
+                    Text(String(localized: "配置目录不可写：\(blocked)"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(MagpieTheme.textPrimary)
+                }
+                Button(String(localized: "修复配置目录权限")) {
+                    onRepairConfig()
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .magpieCard(padding: 12)
+        }
         if let error = errorMessage {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -693,6 +749,7 @@ private struct SettingsNetworkSectionView: View {
     let onUpdateBool: (String, Bool) -> Void
     let onOpenProxies: () -> Void
     let onOpenAlertChannels: () -> Void
+    let onOpenSecurity: () -> Void
 
     private var settings: SettingsDTO? {
         viewModel.settings ?? app.state?.settings
@@ -767,13 +824,25 @@ private struct SettingsNetworkSectionView: View {
             SettingsRowDividerView()
             SettingsNavRowView(
                 title: String(localized: "推送告警通道 (Telegram / Discord)"),
-                subtitle: String(localized: "配置配额或异常通知的 Telegram Bot 与 Discord Webhook"),
+                subtitle: String(localized: "配置配额或异常通知的 Telegram、Discord 与 Pushover 通道"),
                 icon: "bell.badge.fill",
                 tint: MagpieTheme.amber,
                 action: onOpenAlertChannels
             ) {
-                if settings?.telegramSet == true || settings?.discordSet == true {
+                if settings?.telegramSet == true || settings?.discordSet == true || settings?.pushoverSet == true {
                     MagpieStatusChip(text: String(localized: "已配置"), color: MagpieTheme.green)
+                }
+            }
+            SettingsRowDividerView()
+            SettingsNavRowView(
+                title: String(localized: "安全、证书与上游远程"),
+                subtitle: String(localized: "管理 HTTPS、mTLS 客户端证书、Passkeys 与上级远程节点"),
+                icon: "lock.shield.fill",
+                tint: MagpieTheme.green,
+                action: onOpenSecurity
+            ) {
+                if settings?.mtls == true {
+                    MagpieStatusChip(text: "mTLS", color: MagpieTheme.green)
                 }
             }
         }
@@ -1022,6 +1091,7 @@ private struct SettingsPrivacySectionView: View {
     @Environment(AppModel.self) private var app
     let viewModel: SettingsViewModel
     let onUpdateBool: (String, Bool) -> Void
+    let onOpenPrivacyModel: () -> Void
 
     private var settings: SettingsDTO? {
         viewModel.settings ?? app.state?.settings
@@ -1101,6 +1171,18 @@ private struct SettingsPrivacySectionView: View {
                     icon: "folder.fill",
                     tint: MagpieTheme.amber
                 )
+            }
+            SettingsRowDividerView()
+            SettingsNavRowView(
+                title: String(localized: "本地脱敏模型（PII）"),
+                subtitle: String(localized: "选择或下载本地识别模型、调整置信度阈值"),
+                icon: "cpu.fill",
+                tint: MagpieTheme.purple,
+                action: onOpenPrivacyModel
+            ) {
+                if settings?.redactModel == true {
+                    MagpieStatusChip(text: String(localized: "已开启"), color: MagpieTheme.green)
+                }
             }
         }
     }
@@ -1294,6 +1376,7 @@ private struct SettingsObservabilitySectionView: View {
 private struct SettingsBackupSectionView: View {
     let backupError: String?
     let onOpenBackup: () -> Void
+    let onOpenImport: () -> Void
 
     var body: some View {
         SettingsSectionContainer(String(localized: "备份与恢复"), icon: "externaldrive.fill", tint: MagpieTheme.cyan) {
@@ -1304,6 +1387,17 @@ private struct SettingsBackupSectionView: View {
                 tint: MagpieTheme.cyan,
                 verticalPadding: 13,
                 action: onOpenBackup
+            ) {
+                EmptyView()
+            }
+            SettingsRowDividerView()
+            SettingsNavRowView(
+                title: String(localized: "导入配置备份"),
+                subtitle: String(localized: "通过 Base64 备份文件恢复提供方、知识库、记忆与登录态"),
+                icon: "square.and.arrow.down.on.square.fill",
+                tint: MagpieTheme.accent,
+                verticalPadding: 13,
+                action: onOpenImport
             ) {
                 EmptyView()
             }
@@ -1378,6 +1472,7 @@ private struct SettingsAboutSectionView: View {
     @Environment(AppModel.self) private var app
     @Bindable var viewModel: SettingsViewModel
     let onUpdateString: (String, String) -> Void
+    let onOpenServerWhatsNew: () -> Void
     let onRequestRestart: () -> Void
     let onRequestDisconnect: () -> Void
 
@@ -1411,6 +1506,16 @@ private struct SettingsAboutSectionView: View {
                     MagpieHaptics.light()
                     WhatsNewStore.shared.presentManually()
                 }
+            ) {
+                EmptyView()
+            }
+            SettingsRowDividerView()
+            SettingsNavRowView(
+                title: String(localized: "服务端公告与开源许可"),
+                subtitle: String(localized: "查看服务端实时发行说明与第三方开源许可声明"),
+                icon: "doc.plaintext.fill",
+                tint: MagpieTheme.cyan,
+                action: onOpenServerWhatsNew
             ) {
                 EmptyView()
             }
@@ -2229,9 +2334,13 @@ struct SettingsAlertChannelsSheet: View {
 
     @State private var telegramToken = ""
     @State private var telegramChat = ""
+    @State private var telegramAPI = ""
     @State private var discordWebhook = ""
+    @State private var pushoverToken = ""
+    @State private var pushoverUser = ""
     @State private var clearTelegramToken = false
     @State private var clearDiscordWebhook = false
+    @State private var clearPushover = false
     @State private var primed = false
     @State private var statusMessage: String?
 
@@ -2269,6 +2378,11 @@ struct SettingsAlertChannelsSheet: View {
                     TextField(String(localized: "Telegram Chat ID"), text: $telegramChat)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+
+                    TextField(String(localized: "Telegram API 服务器（可选，默认 api.telegram.org）"), text: $telegramAPI)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
 
                     Button(String(localized: "发送测试消息到 Telegram")) {
                         sendTest("telegram")
@@ -2312,6 +2426,53 @@ struct SettingsAlertChannelsSheet: View {
                     Text("Discord")
                 }
 
+                Section {
+                    if current?.pushoverSet == true && !clearPushover {
+                        HStack {
+                            Text(String(localized: "Pushover 已配置"))
+                                .font(.caption)
+                                .foregroundStyle(MagpieTheme.green)
+                            Spacer()
+                            Button(String(localized: "清除"), role: .destructive) {
+                                clearPushover = true
+                                pushoverToken = ""
+                                pushoverUser = ""
+                            }
+                            .font(.caption)
+                        }
+                    }
+                    SecureField(
+                        current?.pushoverSet == true && !clearPushover
+                            ? String(localized: "新 API Token（留空保持不变）")
+                            : String(localized: "Pushover API Token"),
+                        text: $pushoverToken
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onChange(of: pushoverToken) { _, newValue in
+                        if !newValue.isEmpty { clearPushover = false }
+                    }
+
+                    SecureField(
+                        current?.pushoverSet == true && !clearPushover
+                            ? String(localized: "新 User Key（留空保持不变）")
+                            : String(localized: "Pushover User Key"),
+                        text: $pushoverUser
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onChange(of: pushoverUser) { _, newValue in
+                        if !newValue.isEmpty { clearPushover = false }
+                    }
+
+                    Button(String(localized: "发送测试消息到 Pushover")) {
+                        sendTest("pushover")
+                    }
+                    .disabled(viewModel.isSaving || !(current?.pushoverSet == true))
+                } header: {
+                    Text("Pushover")
+                }
+
                 if let statusMessage {
                     Section {
                         Text(statusMessage)
@@ -2337,6 +2498,7 @@ struct SettingsAlertChannelsSheet: View {
                 guard !primed else { return }
                 primed = true
                 telegramChat = current?.telegramChat ?? ""
+                telegramAPI = current?.telegramAPI ?? ""
             }
         }
         .presentationDetents([.medium, .large])
@@ -2347,17 +2509,26 @@ struct SettingsAlertChannelsSheet: View {
         let tgTok: String? = clearTelegramToken ? "" : (telegramToken.isEmpty ? nil : telegramToken.trimmingCharacters(in: .whitespacesAndNewlines))
         let dcHook: String? = clearDiscordWebhook ? "" : (discordWebhook.isEmpty ? nil : discordWebhook.trimmingCharacters(in: .whitespacesAndNewlines))
         let chat = telegramChat.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tgAPI = telegramAPI.trimmingCharacters(in: .whitespacesAndNewlines)
+        let poTok: String? = clearPushover ? "" : (pushoverToken.isEmpty ? nil : pushoverToken.trimmingCharacters(in: .whitespacesAndNewlines))
+        let poUser: String? = clearPushover ? "" : (pushoverUser.isEmpty ? nil : pushoverUser.trimmingCharacters(in: .whitespacesAndNewlines))
         Task {
             if await viewModel.saveAlertChannels(
                 client: client,
                 telegramToken: tgTok,
                 telegramChat: chat,
-                discordWebhook: dcHook
+                telegramAPI: tgAPI,
+                discordWebhook: dcHook,
+                pushoverToken: poTok,
+                pushoverUser: poUser
             ) {
                 telegramToken = ""
                 discordWebhook = ""
+                pushoverToken = ""
+                pushoverUser = ""
                 clearTelegramToken = false
                 clearDiscordWebhook = false
+                clearPushover = false
                 statusMessage = String(localized: "已保存告警通道配置")
             }
         }

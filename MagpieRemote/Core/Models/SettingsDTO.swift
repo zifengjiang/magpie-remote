@@ -38,6 +38,8 @@ struct SettingsDTO: Codable, Sendable, Hashable {
     var redactModelDir: String?
     var redactWordsAnyCase: Bool?
     var hideRequestText: Bool?
+    var maskingPrint: String?
+    var maskingSet: JSONValue?
     var agentTelemetryOff: Bool?
 
     // 专属优化与状态
@@ -58,6 +60,7 @@ struct SettingsDTO: Codable, Sendable, Hashable {
     var codexResetWait: Int?
     var agentCompactPcts: [String: Int]?
     var picksJoin: [String]?
+    var modelUpstreams: [String: String]?
     var routerAllTools: Bool?
     var routerNoCode: Bool?
     var requestArchiveMB: Int?
@@ -72,7 +75,9 @@ struct SettingsDTO: Codable, Sendable, Hashable {
     var barkDaily: String?
     var telegramChat: String?
     var telegramSet: Bool?
+    var telegramAPI: String?
     var discordSet: Bool?
+    var pushoverSet: Bool?
 
     // 官方设置页其余可确认的开关与状态
     var awake: Bool?
@@ -84,10 +89,35 @@ struct SettingsDTO: Codable, Sendable, Hashable {
     var gpuRendering: Bool?
     var inContainer: Bool?
 
+    // 列表排序与折叠偏好（由 `/api/agents/arrange` 与 `/api/usage/arrange` 维护）
+    var agentOrder: [String]?
+    var agentsHidden: [String]?
+    var agentsShown: [String]?
+    var usageOrder: [String]?
+
     // 可观测性（OTLP 导出，官方 otel 插件）
     var otel: OtelSettingsDTO?
     /// `/api/settings` 附带的美元→人民币汇率快照。
     var fx: FXDTO?
+    /// 全局禁用模型列表（id 或 glob，`POST /api/settings/disabled-models`）。
+    var disabledModels: [String]?
+    /// 网关运行模式（`"on"` / `"off"` / `""` 自动，`POST /api/settings/gateway-mode`）。
+    var gatewayMode: String?
+    /// 请求归档开关（云端 S3 或本地磁盘）。
+    var requestArchive: Bool?
+    var requestArchiveLocal: Bool?
+    /// mTLS 客户端证书双向认证状态及已签发证书列表。
+    var mtls: Bool?
+    var mtlsCerts: [MTLSCertDTO]?
+    var mtlsError: String?
+    var mtlsSaved: String?
+    /// 网络共享接入密码是否已设置（`POST /api/settings/join`）。
+    var joinOn: Bool?
+    /// 配置目录被权限阻塞的路径（`POST /api/config/repair`）。
+    var configBlocked: String?
+    /// 公开访问地址（`MAGPIE_PUBLIC_URL`）。
+    var publicURL: String?
+    var onNetwork: Bool?
 
     init(
         theme: String? = nil,
@@ -188,12 +218,17 @@ struct SettingsDTO: Codable, Sendable, Hashable {
         self.codexResetWait = try? container.decodeIfPresent(Int.self, forKey: .codexResetWait)
         self.agentCompactPcts = try? container.decodeIfPresent([String: Int].self, forKey: .agentCompactPcts)
         self.picksJoin = try? container.decodeIfPresent([String].self, forKey: .picksJoin)
+        self.modelUpstreams = try? container.decodeIfPresent([String: String].self, forKey: .modelUpstreams)
+        self.maskingPrint = try? container.decodeIfPresent(String.self, forKey: .maskingPrint)
+        self.maskingSet = try? container.decodeIfPresent(JSONValue.self, forKey: .maskingSet)
         self.barkKeySet = try? container.decodeIfPresent(Bool.self, forKey: .barkKeySet)
         self.barkServer = try? container.decodeIfPresent(String.self, forKey: .barkServer)
         self.barkDaily = try? container.decodeIfPresent(String.self, forKey: .barkDaily)
         self.telegramChat = try? container.decodeIfPresent(String.self, forKey: .telegramChat)
         self.telegramSet = try? container.decodeIfPresent(Bool.self, forKey: .telegramSet)
+        self.telegramAPI = try? container.decodeIfPresent(String.self, forKey: .telegramAPI)
         self.discordSet = try? container.decodeIfPresent(Bool.self, forKey: .discordSet)
+        self.pushoverSet = try? container.decodeIfPresent(Bool.self, forKey: .pushoverSet)
         self.gpuRendering = try? container.decodeIfPresent(Bool.self, forKey: .gpuRendering)
         self.inContainer = try? container.decodeIfPresent(Bool.self, forKey: .inContainer)
 
@@ -236,8 +271,24 @@ struct SettingsDTO: Codable, Sendable, Hashable {
         self.trayUsageEvery = try? container.decodeIfPresent(Int.self, forKey: .trayUsageEvery)
         self.quotaReads = try? container.decodeIfPresent(String.self, forKey: .quotaReads)
         self.plainNames = try? container.decodeIfPresent(Bool.self, forKey: .plainNames)
+        self.agentOrder = try? container.decodeIfPresent([String].self, forKey: .agentOrder)
+        self.agentsHidden = try? container.decodeIfPresent([String].self, forKey: .agentsHidden)
+        self.agentsShown = try? container.decodeIfPresent([String].self, forKey: .agentsShown)
+        self.usageOrder = try? container.decodeIfPresent([String].self, forKey: .usageOrder)
         self.otel = try? container.decodeIfPresent(OtelSettingsDTO.self, forKey: .otel)
         self.fx = try? container.decodeIfPresent(FXDTO.self, forKey: .fx)
+        self.disabledModels = try? container.decodeIfPresent([String].self, forKey: .disabledModels)
+        self.gatewayMode = try? container.decodeIfPresent(String.self, forKey: .gatewayMode)
+        self.requestArchive = try? container.decodeIfPresent(Bool.self, forKey: .requestArchive)
+        self.requestArchiveLocal = try? container.decodeIfPresent(Bool.self, forKey: .requestArchiveLocal)
+        self.mtls = try? container.decodeIfPresent(Bool.self, forKey: .mtls)
+        self.mtlsCerts = try? container.decodeIfPresent([MTLSCertDTO].self, forKey: .mtlsCerts)
+        self.mtlsError = try? container.decodeIfPresent(String.self, forKey: .mtlsError)
+        self.mtlsSaved = try? container.decodeIfPresent(String.self, forKey: .mtlsSaved)
+        self.joinOn = try? container.decodeIfPresent(Bool.self, forKey: .joinOn)
+        self.configBlocked = try? container.decodeIfPresent(String.self, forKey: .configBlocked)
+        self.publicURL = try? container.decodeIfPresent(String.self, forKey: .publicURL)
+        self.onNetwork = try? container.decodeIfPresent(Bool.self, forKey: .onNetwork)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -245,20 +296,36 @@ struct SettingsDTO: Codable, Sendable, Hashable {
         case dayStart, quotaLeft, chineseUnits, contrast, inUncached, timeZone
         case lan, lanKeyId, gatewayConversations, proxyNow, proxySource, proxies
         case redact, redactPersonal, redactModel
-        case redactShape, redactModelName, redactModelDir, redactWordsAnyCase, hideRequestText, agentTelemetryOff
+        case redactShape, redactModelName, redactModelDir, redactWordsAnyCase, hideRequestText, maskingPrint, maskingSet, agentTelemetryOff
         case claudeCacheEnabled = "claudeCache"
         case claudeAttributionOff = "claudeAttribution"
         case claudeAttributionRaw
         case claudeNoExtraUsage, claudeRegionHold, claudeWaysOut
         case visionAutoModel = "visionAuto"
         case imageResolution, bareModelIDs, bareModelIDsOnly, codexSuggestions
-        case codexResetDaysLeast, codexResetDaysMost, codexResetWait, agentCompactPcts, picksJoin
+        case codexResetDaysLeast, codexResetDaysMost, codexResetWait, agentCompactPcts, picksJoin, modelUpstreams
         case routerAllTools, routerNoCode, requestArchiveMB, trayAnthropicMark
         case version, gateway, dir
-        case barkKeySet, barkServer, barkDaily, telegramChat, telegramSet, discordSet
+        case barkKeySet, barkServer, barkDaily, telegramChat, telegramSet, telegramAPI, discordSet, pushoverSet
         case awake = "keepAwake"
         case fullContext, codexAgentsV1, trayUsageEvery, quotaReads, plainNames, gpuRendering, inContainer
+        case agentOrder, agentsHidden, agentsShown, usageOrder
         case otel, fx
+        case disabledModels, gatewayMode, requestArchive, requestArchiveLocal
+        case mtls, mtlsCerts, mtlsError, mtlsSaved, joinOn, configBlocked, publicURL, onNetwork
+    }
+}
+
+/// `POST /api/agents/arrange` 请求体：必须同时回传 `hidden` 与 `shown`，避免清空桌面端已折叠/隐藏的 Agent 设置。
+struct AgentArrangeRequest: Encodable, Sendable, Equatable {
+    var order: [String]
+    var hidden: [String]
+    var shown: [String]
+
+    init(order: [String], preserving settings: SettingsDTO?) {
+        self.order = order
+        self.hidden = settings?.agentsHidden ?? []
+        self.shown = settings?.agentsShown ?? []
     }
 }
 
@@ -487,6 +554,126 @@ struct ClaudeCacheKnobDTO: Codable, Sendable, Hashable, Identifiable {
     var value: String?
 
     var id: String { knob ?? "knob" }
+}
+
+/// mTLS 客户端证书条目（`mtlsCert`）。
+struct MTLSCertDTO: Codable, Sendable, Identifiable, Hashable {
+    var name: String
+    var serial: String
+    var expires: String?
+
+    var id: String { serial }
+}
+
+/// `GET/POST /api/settings/https` 响应体。
+struct HTTPSStateDTO: Codable, Sendable, Hashable {
+    var on: Bool
+    var served: Bool
+    var files: Bool?
+    var mtls: Bool?
+    var cert: HTTPSCertInfoDTO?
+    var certError: String?
+    var ca: String?
+    var caURLs: [String]?
+    var saved: String?
+}
+
+struct HTTPSCertInfoDTO: Codable, Sendable, Hashable {
+    var from: String?
+    var subject: String?
+    var issuer: String?
+    var dns: [String]?
+    var ips: [String]?
+    var expires: String?
+    var fingerprint: String?
+}
+
+/// `GET/POST /api/privacy-model` 响应体。
+struct PrivacyModelStateDTO: Codable, Sendable, Hashable {
+    var on: Bool
+    var chosen: Bool?
+    var id: String?
+    var name: String?
+    var installed: Bool?
+    var downloading: Bool?
+    var progress: Double?
+    var supported: Bool?
+    var ready: Bool?
+    var failed: String?
+    var folder: String?
+    var folderSet: Bool?
+    var minScore: Double?
+    var defaultScore: Double?
+    var models: [PrivacyModelItemDTO]?
+}
+
+struct PrivacyModelItemDTO: Codable, Sendable, Identifiable, Hashable {
+    var id: String
+    var name: String?
+    var size: String?
+    var installed: Bool?
+    var downloading: Bool?
+    var progress: Double?
+    var supported: Bool?
+    var ready: Bool?
+    var failed: String?
+
+    var displayName: String { (name?.isEmpty == false ? name! : id) }
+}
+
+/// `GET/POST /api/remote` 响应体。
+struct RemoteServerConfigDTO: Codable, Sendable, Hashable {
+    var url: String?
+    var hasKey: Bool?
+}
+
+/// `GET /api/passkeys` 响应体。
+struct PasskeysResponseDTO: Codable, Sendable, Hashable {
+    var passkeys: [PasskeyItemDTO]?
+    var supported: Bool?
+    var error: String?
+}
+
+struct PasskeyItemDTO: Codable, Sendable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var origin: String?
+    var created: String?
+    var used: String?
+}
+
+/// `POST /api/settings/archive` 响应体（`archiveJSON`）。
+struct ArchiveStateDTO: Codable, Sendable, Hashable {
+    var on: Bool
+    var bucket: String?
+    var folder: String?
+    var cap: Int64?
+    var error: String?
+}
+
+/// `GET /api/archive` 响应体（`archivePreview`）。
+struct ArchivePreviewDTO: Codable, Sendable, Hashable {
+    var id: String?
+    var request: ArchivePartDTO?
+    var response: ArchivePartDTO?
+    var bytes: Int64?
+    var large: Bool?
+}
+
+struct ArchivePartDTO: Codable, Sendable, Hashable {
+    var method: String?
+    var url: String?
+    var status: Int?
+    var headers: [String: String]?
+    var body: String?
+    var size: Int64?
+    var truncated: Bool?
+    var omitted: Bool?
+}
+
+/// `GET /api/notices` 响应体（第三方开源许可声明）。
+struct NoticesResponseDTO: Codable, Sendable, Hashable {
+    var text: String
 }
 
 /// 泛型宽容包装器，用于安全吞掉任意类型的未知数组元素

@@ -12,6 +12,13 @@ final class ProvidersViewModel {
     var withdrawn: [WithdrawnPluginDTO] = []
     /// 不再向新用户提供添加的内置插件预设 ID。
     var noNew: [String] = []
+    /// 可一键迁移到 agy-cli 的旧 Antigravity 账号列表。
+    var agyMove: [String] = []
+    var agyMoveBusy = false
+    var agyMoveError: String?
+    var agyMoveNotice: String?
+    /// 最近一次切号返回的 agy 切换/等待状态（`provider.AgyPick`）。
+    var agyPickNotice: ProviderDTO.AgyPickDTO?
     var isLoading = false
     var errorMessage: String?
     var testResult: String?
@@ -22,15 +29,20 @@ final class ProvidersViewModel {
         errorMessage = nil
         do {
             let res = try await client.send(.get("/api/providers"), as: ProvidersResponseDTO.self)
-            self.providers = res.providers
-            self.presets = res.presets ?? []
-            self.plugins = res.plugins ?? []
-            self.withdrawn = res.withdrawn ?? []
-            self.noNew = res.noNew ?? []
+            apply(res)
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
         isLoading = false
+    }
+
+    private func apply(_ res: ProvidersResponseDTO) {
+        self.providers = res.providers
+        self.presets = res.presets ?? []
+        self.plugins = res.plugins ?? []
+        self.withdrawn = res.withdrawn ?? []
+        self.noNew = res.noNew ?? []
+        self.agyMove = res.agyMove ?? []
     }
 
     func toggle(client: MagpieAPIClient, id: String, turnOn: Bool) async {
@@ -337,6 +349,33 @@ final class ProvidersViewModel {
         }
     }
 
+    /// 保存单个 Provider 内部多密钥或多订阅账号的故障转移顺序（官方 `POST /api/provider/arrange`）。
+    func arrangeAccounts(client: MagpieAPIClient, id: String, accountOrder: [String]) async -> Bool {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            struct Body: Encodable {
+                let id: String
+                let accountOrder: [String]
+            }
+            let data = try await client.sendData(
+                try Endpoint.post("/api/provider/arrange", body: Body(id: id, accountOrder: accountOrder)),
+                timeout: 30
+            )
+            if let res = try? JSONDecoder().decode(ProvidersResponseDTO.self, from: data) {
+                apply(res)
+            } else {
+                await load(client: client)
+            }
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
+    }
+
     /// 保存前向厂商拉取模型列表（官方 Add 表单的 Fetch models），不写入任何配置。
     func previewModels(client: MagpieAPIClient, request: ProviderSaveRequest) async -> ProviderListResponseDTO? {
         isOperating = true
@@ -544,12 +583,15 @@ final class ProvidersViewModel {
     func switchLogin(client: MagpieAPIClient, agent: String, user: String) async {
         isOperating = true
         errorMessage = nil
+        agyPickNotice = nil
         defer { isOperating = false }
         do {
-            _ = try await client.sendData(
-                try Endpoint.post("/api/login/switch", body: LoginBody(Agent: agent, User: user))
+            let res = try await client.send(
+                try Endpoint.post("/api/login/switch", body: LoginBody(Agent: agent, User: user)),
+                as: ProvidersResponseDTO.self
             )
-            await load(client: client)
+            apply(res)
+            agyPickNotice = res.agyPick
             MagpieHaptics.success()
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
@@ -559,6 +601,57 @@ final class ProvidersViewModel {
     private struct LoginBody: Encodable {
         let Agent: String
         let User: String
+    }
+
+    /// 将已下架 Antigravity 插件的账号一键迁移到本地 `agy-cli`（官方 `/api/provider/toagy`）。
+    func moveToAgy(client: MagpieAPIClient) async {
+        agyMoveBusy = true
+        agyMoveError = nil
+        agyMoveNotice = nil
+        defer { agyMoveBusy = false }
+        do {
+            struct EmptyBody: Encodable {}
+            let res = try await client.send(
+                try Endpoint.post("/api/provider/toagy", body: EmptyBody()),
+                as: ProvidersResponseDTO.self
+            )
+            apply(res)
+            let moved = res.agyMoved ?? []
+            let failed = moved.filter { $0.status == "failed" }
+            let okCount = moved.count - failed.count
+            if !failed.isEmpty {
+                agyMoveError = failed
+                    .map { item in
+                        let err = item.error ?? String(localized: "迁移失败")
+                        return "\(item.user): \(err)"
+                    }
+                    .joined(separator: " · ")
+            }
+            if okCount > 0 {
+                agyMoveNotice = String(localized: "已迁移 \(okCount) 个账号到 Antigravity (local agy CLI)")
+                MagpieHaptics.success()
+            }
+        } catch {
+            agyMoveError = (error as? APIError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    /// 停用已下架的旧插件（当 `withdrawn.beside == true` 时在 Providers 页直接停用）。
+    func disableWithdrawnPlugin(client: MagpieAPIClient, spec: String) async {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            struct OffBody: Encodable {
+                let Spec: String
+                let Off: Bool
+            }
+            _ = try await client.sendData(try .post("/api/plugins/off", body: OffBody(Spec: spec, Off: true)))
+            await load(client: client)
+            MagpieHaptics.success()
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+        }
     }
 
     /// 单个模型的推理档（官方 `efforts`）。
@@ -671,5 +764,161 @@ final class ProvidersViewModel {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
             return false
         }
+    }
+
+    // MARK: - 模型自定义单价 / OpenRouter 上游 / 本机主机检测 / 全局禁用模型
+
+    func fetchModelPrice(client: MagpieAPIClient, model: String) async -> ModelPriceResponseDTO? {
+        do {
+            return try await client.send(
+                .get("/api/model-price", query: [URLQueryItem(name: "model", value: model)]),
+                as: ModelPriceResponseDTO.self
+            )
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func saveModelPrice(client: MagpieAPIClient, model: String, price: ModelPriceSpecDTO?) async -> ModelPriceResponseDTO? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            struct Body: Encodable {
+                let model: String
+                let price: ModelPriceSpecDTO?
+                func encode(to encoder: Encoder) throws {
+                    var c = encoder.container(keyedBy: CodingKeys.self)
+                    try c.encode(model, forKey: .model)
+                    if let price {
+                        try c.encode(price, forKey: .price)
+                    } else {
+                        try c.encodeNil(forKey: .price)
+                    }
+                }
+                enum CodingKeys: String, CodingKey { case model, price }
+            }
+            let res = try await client.send(
+                try Endpoint.post("/api/model-price", body: Body(model: model, price: price)),
+                as: ModelPriceResponseDTO.self
+            )
+            MagpieHaptics.success()
+            return res
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func fetchOpenRouterEndpoints(client: MagpieAPIClient, providerID: String, model: String) async -> [OpenRouterEndpointDTO] {
+        do {
+            return try await client.send(
+                .get("/api/openrouter/endpoints", query: [
+                    URLQueryItem(name: "provider", value: providerID),
+                    URLQueryItem(name: "model", value: model)
+                ]),
+                as: [OpenRouterEndpointDTO].self,
+                timeout: 20
+            )
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return []
+        }
+    }
+
+    func setModelUpstream(client: MagpieAPIClient, providerID: String, model: String, upstreamSlug: String) async -> Bool {
+        await simpleActionResult(
+            client: client,
+            path: "/api/provider/save",
+            body: [
+                "id": providerID,
+                "modelPrefs": [model: ["upstream": upstreamSlug]]
+            ]
+        )
+    }
+
+    func checkLocalHosts(client: MagpieAPIClient, hosts: [String]) async -> [String: Bool] {
+        guard !hosts.isEmpty else { return [:] }
+        do {
+            struct Body: Encodable { let hosts: [String] }
+            let res = try await client.send(
+                try Endpoint.post("/api/local-hosts", body: Body(hosts: hosts)),
+                as: LocalHostsResponseDTO.self
+            )
+            return res.local
+        } catch {
+            return [:]
+        }
+    }
+
+    func setDisabledModels(client: MagpieAPIClient, models: [String]) async -> SettingsDTO? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            struct Body: Encodable { let Models: [String] }
+            let res = try await client.send(
+                try Endpoint.post("/api/settings/disabled-models", body: Body(Models: models)),
+                as: SettingsDTO.self
+            )
+            MagpieHaptics.success()
+            return res
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+}
+
+/// 将上游 `AgyPick` / `AgyWait` 状态转换为用户可读提示（对应 `switchticks.js`）。
+enum AgySwitchMessage {
+    static func describe(pick: ProviderDTO.AgyPickDTO) -> String {
+        if pick.restarted == true {
+            if pick.reopened == true {
+                return String(localized: "agy 已切换至 \(pick.to)。Antigravity 应用当时处于空闲状态，magpie 已重启该应用。")
+            }
+            return String(localized: "agy 已切换至 \(pick.to)。magpie 已退出空闲的 Antigravity 应用，但未能自动重新打开，请手动打开。")
+        }
+
+        let waitText: String
+        if pick.stillOpen == true {
+            waitText = String(localized: "Antigravity 应用仍处于打开状态（可能正在窗口中询问操作），退出后将自动切换 agy 至 \(pick.to)。")
+        } else if pick.turn == true {
+            waitText = String(localized: "agy 或 Antigravity 应用正在进行一轮对话，完成后将自动切换至 \(pick.to)。")
+        } else if let pids = pick.pids, !pids.isEmpty {
+            let pidList = pids.map(String.init).joined(separator: ", ")
+            waitText = String(localized: "agy (PID \(pidList)) 正在该账号上运行，退出后将自动切换至 \(pick.to)。")
+        } else if let pluginPids = pick.plugin, !pluginPids.isEmpty {
+            let pidList = pluginPids.map(String.init).joined(separator: ", ")
+            waitText = String(localized: "Antigravity CLI 插件的 agy (PID \(pidList)) 仍占用当前账号，预计 10 分钟内结束后自动切换至 \(pick.to)。")
+        } else {
+            waitText = String(localized: "Antigravity 应用正在使用当前账号，退出后将自动切换 agy 至 \(pick.to)。")
+        }
+
+        if pick.app == true, pick.quits == true, pick.stillOpen != true {
+            return String(localized: "\(waitText) 空闲后会自动重启 Antigravity 应用。")
+        }
+        return waitText
+    }
+
+    static func describe(wait: ProviderDTO.AgyWaitDTO) -> String {
+        let to = wait.to ?? "—"
+        if wait.picked == true {
+            let asPick = ProviderDTO.AgyPickDTO(
+                to: to,
+                app: wait.app,
+                pids: wait.pids,
+                plugin: wait.plugin,
+                turn: wait.turn,
+                quits: wait.quits
+            )
+            return describe(pick: asPick)
+        }
+        let from = wait.from ?? "—"
+        if wait.app == true || !(wait.pids ?? []).isEmpty {
+            return String(localized: "\(from) 额度已用尽，等待 agy 与 Antigravity 应用退出后自动切到 \(to)。")
+        }
+        return String(localized: "\(from) 额度已用尽，等待 Antigravity CLI 插件的 agy 在 10 分钟内结束后自动切到 \(to)。")
     }
 }

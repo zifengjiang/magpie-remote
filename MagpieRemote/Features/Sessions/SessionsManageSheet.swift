@@ -10,6 +10,9 @@ struct SessionsManageSheet: View {
     @State private var confirmingPurgeAll = false
     @State private var confirmingDelete = false
     @State private var primed = false
+    @State private var relocateFrom = ""
+    @State private var relocateTo = ""
+    @State private var relocateWSL = ""
 
     var body: some View {
         NavigationStack {
@@ -17,6 +20,7 @@ struct SessionsManageSheet: View {
                 VStack(spacing: 16) {
                     recordingCard
                     readsCard
+                    relocateClaudeCard
                     agentsPicker
                     sessionsCard
                     trashCard
@@ -199,6 +203,90 @@ struct SessionsManageSheet: View {
             }
             .magpieCard(padding: 14, cornerRadius: 18)
         }
+    }
+
+    // MARK: - Claude 项目路径迁移
+
+    private var relocateClaudeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MagpieSectionLabel(
+                title: String(localized: "Claude 项目目录迁移"),
+                detail: String(localized: "重定位历史会话路径")
+            )
+
+            TextField(String(localized: "原项目路径（如 /Users/me/old-repo）"), text: $relocateFrom)
+                .font(.system(size: 12, design: .monospaced))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(MagpieTheme.cardSecondary, in: RoundedRectangle(cornerRadius: 8))
+
+            TextField(String(localized: "新项目路径（如 /Users/me/new-repo）"), text: $relocateTo)
+                .font(.system(size: 12, design: .monospaced))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(MagpieTheme.cardSecondary, in: RoundedRectangle(cornerRadius: 8))
+
+            HStack(spacing: 8) {
+                Button {
+                    guard let client = app.client else { return }
+                    Task {
+                        _ = await viewModel.relocateClaude(
+                            client: client,
+                            from: relocateFrom,
+                            to: relocateTo,
+                            wsl: relocateWSL,
+                            token: nil
+                        )
+                    }
+                } label: {
+                    Text(String(localized: "预览迁移"))
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(
+                    relocateFrom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                    relocateTo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                    viewModel.isSaving
+                )
+
+                if let preview = viewModel.relocationPreview {
+                    Button {
+                        guard let client = app.client else { return }
+                        Task {
+                            _ = await viewModel.relocateClaude(
+                                client: client,
+                                from: preview.from,
+                                to: preview.to,
+                                wsl: preview.wsl ?? "",
+                                token: preview.token
+                            )
+                        }
+                    } label: {
+                        Text(String(localized: "确认迁移 (\(preview.sessions) 会话)"))
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(viewModel.isSaving)
+                }
+            }
+
+            if let preview = viewModel.relocationPreview {
+                Text(String(localized: "将迁移 \(preview.sessions) 个会话（\(preview.files) 个文件），执行前请先关闭 Claude Code。"))
+                    .font(.caption2)
+                    .foregroundStyle(MagpieTheme.amber)
+            } else if let done = viewModel.relocationCompleted {
+                Text(String(localized: "已迁移 \(done.sessions) 个会话，备份位于：\(done.backup ?? "—")"))
+                    .font(.caption2)
+                    .foregroundStyle(MagpieTheme.green)
+            }
+        }
+        .magpieCard(padding: 14, cornerRadius: 18)
     }
 
     // MARK: - Agent 选择

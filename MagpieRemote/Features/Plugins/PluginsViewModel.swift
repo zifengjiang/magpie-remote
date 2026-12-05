@@ -9,6 +9,11 @@ final class PluginsViewModel {
     var listings: [PluginListingDTO] = []
     var searchHits: [PluginSearchHitDTO] = []
     var updates: PluginUpdatesDTO?
+    var changesByPackage: [String: [PluginChangeDTO]] = [:]
+    var builtins: [BuiltinPluginDTO] = []
+    var pluginPages: [PluginPageDTO] = []
+    var pluginCounts: [String: PluginStatCountDTO] = [:]
+    var likedPlugins: Set<String> = []
     var hasBun = false
     var bunVersion: String?
     var isMirrorOn = false
@@ -24,7 +29,9 @@ final class PluginsViewModel {
         isLoading = true
         errorMessage = nil
         do {
-            apply(try await client.send(.get("/api/plugins"), as: PluginsResponseDTO.self, timeout: 90))
+            let state = try await client.send(.get("/api/plugins"), as: PluginsResponseDTO.self, timeout: 90)
+            apply(state)
+            await loadChangesIfNeeded(client: client)
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
@@ -68,6 +75,20 @@ final class PluginsViewModel {
             updates = try await client.send(.get("/api/plugins/updates"), as: PluginUpdatesDTO.self)
         } catch {
             // 更新检查失败不覆盖主列表错误
+        }
+    }
+
+    func loadChangesIfNeeded(client: MagpieAPIClient) async {
+        let names = Array(Set(plugins.filter(\.hasUpdate).compactMap(\.packageName).filter { !$0.isEmpty })).sorted()
+        guard !names.isEmpty else { return }
+        do {
+            let res = try await client.send(
+                .get("/api/plugins/changes", query: [URLQueryItem(name: "names", value: names.joined(separator: ","))]),
+                as: PluginChangesResponseDTO.self
+            )
+            changesByPackage = res.changes
+        } catch {
+            // 变更日志加载失败不影响插件列表
         }
     }
 
@@ -314,5 +335,85 @@ final class PluginsViewModel {
 
     var pendingWaits: [PluginWaitingDTO] {
         updates?.waiting ?? []
+    }
+
+    // MARK: - 内置插件 / 社区统计与点赞 / 插件页面
+
+    func loadBuiltins(client: MagpieAPIClient) async {
+        if let res = try? await client.send(.get("/api/plugins/builtin"), as: [BuiltinPluginDTO].self) {
+            builtins = res
+        }
+    }
+
+    func setBuiltin(client: MagpieAPIClient, id: String, on: Bool) async {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            struct Body: Encodable { let id: String; let on: Bool }
+            builtins = try await client.send(
+                try Endpoint.post("/api/plugins/builtin", body: Body(id: id, on: on)),
+                as: [BuiltinPluginDTO].self
+            )
+            MagpieHaptics.success()
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    func loadCounts(client: MagpieAPIClient) async {
+        if let res = try? await client.send(.get("/api/plugins/counts"), as: PluginCountsResponseDTO.self) {
+            pluginCounts = res.plugins ?? [:]
+            likedPlugins = Set(res.liked ?? [])
+        }
+    }
+
+    func toggleLike(client: MagpieAPIClient, name: String) async {
+        let next = !likedPlugins.contains(name)
+        do {
+            struct Body: Encodable { let name: String; let on: Bool }
+            struct Res: Decodable { let likes: Int?; let liked: [String]? }
+            let res = try await client.send(
+                try Endpoint.post("/api/plugins/like", body: Body(name: name, on: next)),
+                as: Res.self
+            )
+            if let liked = res.liked {
+                likedPlugins = Set(liked)
+            } else if next {
+                likedPlugins.insert(name)
+            } else {
+                likedPlugins.remove(name)
+            }
+            if let likes = res.likes {
+                var stat = pluginCounts[name] ?? PluginStatCountDTO()
+                stat.likes = likes
+                pluginCounts[name] = stat
+            }
+            MagpieHaptics.light()
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    func loadPages(client: MagpieAPIClient) async {
+        if let res = try? await client.send(.get("/api/plugin-pages"), as: [PluginPageDTO].self) {
+            pluginPages = res
+        }
+    }
+
+    func arrangePages(client: MagpieAPIClient, order: [String]) async -> Bool {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            struct Body: Encodable { let Order: [String] }
+            _ = try await client.sendData(try Endpoint.post("/api/plugin-pages/arrange", body: Body(Order: order)))
+            await loadPages(client: client)
+            MagpieHaptics.success()
+            return true
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return false
+        }
     }
 }

@@ -7,20 +7,27 @@ struct GatewayView: View {
     @Environment(AppModel.self) private var app
     @State private var viewModel = GatewayViewModel()
     @State private var searchText = ""
-    @State private var showCreateSheet = false
+    @State private var activeModal: ActiveModal?
     @State private var newKeyName = ""
     @State private var newKeyIsAdmin = false
     @State private var newKeyIsReadOnly = false
     @State private var isCreating = false
     @State private var secretReveal: SecretReveal?
     @State private var limitTarget: GatewayLimitTarget?
-    @State private var showingAccountGroups = false
     @State private var selectedCall: GatewayCallDTO?
     @State private var connectFlavor = "openai"
     @State private var connectModel = ""
     @State private var connectExpanded = true
-    @State private var showingAllModels = false
     @State private var isCopiedSnippet = false
+
+    private enum ActiveModal: String, Identifiable {
+        case createKey
+        case accountGroups
+        case allModels
+        case reorderKeys
+
+        var id: String { rawValue }
+    }
 
     private var filteredKeys: [GatewayKeyDTO] {
         if searchText.isEmpty { return viewModel.keys }
@@ -50,10 +57,26 @@ struct GatewayView: View {
                     modelsCard
                     callsCard
 
-                    MagpieSectionLabel(
-                        title: String(localized: "网关密钥"),
-                        detail: "\(viewModel.keys.count)"
-                    )
+                    HStack(spacing: 8) {
+                        MagpieSectionLabel(
+                            title: String(localized: "网关密钥"),
+                            detail: "\(viewModel.keys.count)"
+                        )
+                        Spacer(minLength: 4)
+                        if viewModel.keys.count >= 2 {
+                            Button {
+                                activeModal = .reorderKeys
+                            } label: {
+                                Label(String(localized: "调整顺序"), systemImage: "arrow.up.arrow.down")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(MagpieTheme.accentSoft, in: Capsule())
+                                    .foregroundStyle(MagpieTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
 
                     if filteredKeys.isEmpty {
                         emptyState
@@ -99,7 +122,7 @@ struct GatewayView: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        showCreateSheet = true
+                        activeModal = .createKey
                     } label: {
                         Image(systemName: "plus")
                             .font(.body.weight(.semibold))
@@ -115,8 +138,16 @@ struct GatewayView: View {
                             Label(String(localized: "刷新"), systemImage: "arrow.clockwise")
                         }
 
+                        if viewModel.keys.count >= 2 {
+                            Button {
+                                activeModal = .reorderKeys
+                            } label: {
+                                Label(String(localized: "调整密钥顺序…"), systemImage: "arrow.up.arrow.down")
+                            }
+                        }
+
                         Button {
-                            showingAccountGroups = true
+                            activeModal = .accountGroups
                         } label: {
                             Label(String(localized: "账户组"), systemImage: "person.2.fill")
                         }
@@ -125,11 +156,8 @@ struct GatewayView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showingAccountGroups) {
-                GatewayAccountGroupsSheet(viewModel: viewModel)
-            }
-            .sheet(isPresented: $showCreateSheet) {
-                createKeySheet
+            .sheet(item: $activeModal) { modal in
+                modalSheetContent(modal)
             }
             .sheet(item: $secretReveal) { reveal in
                 SecretRevealSheet(reveal: reveal)
@@ -163,8 +191,47 @@ struct GatewayView: View {
                     return await viewModel.loadCall(client: client, id: call.id)
                 }
             }
-            .sheet(isPresented: $showingAllModels) {
-                GatewayModelsSheet(models: viewModel.models, viewModel: viewModel)
+        }
+    }
+
+    @ViewBuilder
+    private func modalSheetContent(_ modal: ActiveModal) -> some View {
+        switch modal {
+        case .createKey:
+            createKeySheet
+        case .accountGroups:
+            GatewayAccountGroupsSheet(viewModel: viewModel)
+        case .allModels:
+            GatewayModelsSheet(models: viewModel.models, viewModel: viewModel)
+        case .reorderKeys:
+            MagpieOrderSheet(
+                title: String(localized: "网关密钥顺序"),
+                footerText: String(localized: "按住右侧手柄拖动调整网关密钥顺序，网关页与请求筛选器会按此顺序展示。"),
+                items: viewModel.keys.map { key in
+                    var badges: [MagpieOrderItem.Badge] = []
+                    if key.isAdmin {
+                        badges.append(.init(text: "ADMIN", tone: .purple))
+                    }
+                    if key.isReadOnly {
+                        badges.append(.init(text: String(localized: "只读"), tone: .cyan))
+                    }
+                    if key.isOff {
+                        badges.append(.init(text: String(localized: "已停用"), tone: .amber))
+                    }
+                    return MagpieOrderItem(
+                        id: key.id,
+                        title: key.displayName,
+                        subtitle: key.masked ?? key.id,
+                        systemIcon: "key.fill",
+                        systemIconTone: key.isOff ? .muted : .accent,
+                        badges: badges,
+                        isDimmed: key.isOff
+                    )
+                }
+            ) { order in
+                guard let client = app.client else { return String(localized: "未连接到服务器") }
+                let ok = await viewModel.reorderKeys(client: client, orderedIDs: order)
+                return ok ? nil : (viewModel.errorMessage ?? String(localized: "保存顺序失败"))
             }
         }
     }
@@ -295,6 +362,85 @@ struct GatewayView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Divider().background(MagpieTheme.borderSubtle)
+
+            HStack(spacing: 8) {
+                Button {
+                    guard let client = app.client else { return }
+                    Task { _ = await viewModel.restartGateway(client: client) }
+                } label: {
+                    Label(String(localized: "重启网关"), systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(viewModel.isOperating)
+
+                Button {
+                    guard let client = app.client else { return }
+                    Task { _ = await viewModel.takeOverGateway(client: client) }
+                } label: {
+                    Label(String(localized: "接管端口"), systemImage: "arrow.triangle.swap")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(viewModel.isOperating)
+
+                Spacer(minLength: 4)
+
+                Menu {
+                    ForEach([("", String(localized: "自动模式")), ("on", String(localized: "仅网关模式")), ("off", String(localized: "完整模式"))], id: \.0) { value, title in
+                        Button {
+                            guard let client = app.client else { return }
+                            Task {
+                                if await viewModel.setGatewayMode(client: client, mode: value) {
+                                    await app.refresh()
+                                }
+                            }
+                        } label: {
+                            if (app.state?.settings?.gatewayMode ?? viewModel.gatewayMode) == value {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+                    }
+                } label: {
+                    Label(
+                        {
+                            switch app.state?.settings?.gatewayMode ?? viewModel.gatewayMode {
+                            case "on": return String(localized: "仅网关")
+                            case "off": return String(localized: "完整")
+                            default: return String(localized: "自动")
+                            }
+                        }(),
+                        systemImage: "slider.horizontal.3"
+                    )
+                    .font(.caption.weight(.medium))
+                }
+                .disabled(viewModel.isOperating)
+            }
+
+            if let fixNotice = viewModel.gatewayFixNotice {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(MagpieTheme.accent)
+                    Text(fixNotice)
+                        .font(.caption2)
+                        .foregroundStyle(MagpieTheme.textSecondary)
+                    Spacer(minLength: 0)
+                    Button {
+                        viewModel.gatewayFixNotice = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(MagpieTheme.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .magpieCard()
@@ -464,7 +610,7 @@ struct GatewayView: View {
                 Spacer()
                 if viewModel.models.count > 0 {
                     Button(String(localized: "全部")) {
-                        showingAllModels = true
+                        activeModal = .allModels
                     }
                     .font(.caption.weight(.semibold))
                     .buttonStyle(.plain)
@@ -656,7 +802,7 @@ struct GatewayView: View {
                 .multilineTextAlignment(.center)
 
             Button {
-                showCreateSheet = true
+                activeModal = .createKey
             } label: {
                 Text(String(localized: "创建网关密钥"))
                     .font(.subheadline.weight(.semibold))
@@ -694,7 +840,7 @@ struct GatewayView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "取消")) { showCreateSheet = false }
+                    Button(String(localized: "取消")) { activeModal = nil }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(String(localized: "创建")) {
@@ -719,7 +865,7 @@ struct GatewayView: View {
                 admin: admin,
                 readOnly: newKeyIsReadOnly
             )
-            showCreateSheet = false
+            activeModal = nil
             if let secret {
                 secretReveal = SecretReveal(name: newKeyName, secret: secret)
             }

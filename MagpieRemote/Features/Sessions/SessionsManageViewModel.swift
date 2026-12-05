@@ -7,6 +7,8 @@ import Observation
 final class SessionsManageViewModel {
     var data: SessionsManageDTO?
     var selectedAgent: String?
+    var relocationPreview: ClaudeRelocationResultDTO?
+    var relocationCompleted: ClaudeRelocationResultDTO?
     var isLoading = false
     var isSaving = false
     var errorMessage: String?
@@ -62,6 +64,45 @@ final class SessionsManageViewModel {
 
     func restore(client: MagpieAPIClient, key: String) async {
         await post(client, path: "/api/sessions/restore", body: ["key": key])
+    }
+
+    /// 预览或执行 Claude Code 项目会话路径迁移（`POST /api/sessions/relocate-claude`）。
+    /// `token == nil` 时只做安全预览；传入预览返回的 `token` 则正式执行迁移并自动生成备份。
+    func relocateClaude(
+        client: MagpieAPIClient,
+        from: String,
+        to: String,
+        wsl: String = "",
+        token: String? = nil
+    ) async -> ClaudeRelocationResultDTO? {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        do {
+            let req = ClaudeRelocationRequestDTO(
+                from: from.trimmingCharacters(in: .whitespacesAndNewlines),
+                to: to.trimmingCharacters(in: .whitespacesAndNewlines),
+                wsl: wsl.isEmpty ? nil : wsl,
+                token: token
+            )
+            let res = try await client.send(
+                try Endpoint.post("/api/sessions/relocate-claude", body: req),
+                as: ClaudeRelocationResultDTO.self,
+                timeout: 60
+            )
+            if token == nil {
+                relocationPreview = res
+                relocationCompleted = nil
+            } else {
+                relocationCompleted = res
+                relocationPreview = nil
+                MagpieHaptics.success()
+            }
+            return res
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
     }
 
     @discardableResult

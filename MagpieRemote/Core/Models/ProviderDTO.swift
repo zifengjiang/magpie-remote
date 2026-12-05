@@ -140,10 +140,14 @@ struct ProviderDTO: Codable, Sendable, Identifiable, Hashable {
     /// sub2api 中转美元充值汇率，以及各 Key 的组倍率。
     var topUpRate: Double?
     var keyGroupRates: [String: Double]?
-    /// 嵌入与重排模型列表（不参与对话模型勾选）。
+    /// 嵌入、重排与音频模型列表（不参与对话模型勾选）。
     var retrieval: Int?
     var embedIds: [String]?
     var rerankIds: [String]?
+    var transcribeIds: [String]?
+    var speechIds: [String]?
+    var audioNames: [String: String]?
+    var apiModels: Bool?
     /// Claude 订阅账号的出口地区检测结果。
     var egress: EgressResultDTO?
     /// 所选命名代理已被删除时的提示。
@@ -185,6 +189,7 @@ struct ProviderDTO: Codable, Sendable, Identifiable, Hashable {
     var insecureTLS: Bool?
     var takesInsecureTLS: Bool?
     var http1: Bool?
+    var takesHTTP1: Bool?
     var socket: String?
     var takesSocket: Bool?
     var limitRestOff: Bool?
@@ -204,6 +209,7 @@ struct ProviderDTO: Codable, Sendable, Identifiable, Hashable {
     var decidesAPIKind: Bool?
     var takesListOff: Bool?
     var takesModelHeaders: Bool?
+    var picksUpstream: Bool?
     var ready: Bool?
     // 订阅账号（codex / claude / copilot 等登录型 Provider）
     var account: JSONValue?
@@ -254,10 +260,54 @@ struct ProviderDTO: Codable, Sendable, Identifiable, Hashable {
         account?.string("agent")
     }
 
+    var agyOn: String? {
+        account?.string("agyOn")
+    }
+
+    var agyPicked: String? {
+        account?.string("agyPicked")
+    }
+
+    var agyUnread: String? {
+        account?.string("agyUnread")
+    }
+
+    /// 记住的订阅或插件账号条目（官方 `account.logins`）。
+    struct AccountLoginItem: Identifiable, Hashable, Sendable {
+        var user: String
+        var plan: String?
+        var active: Bool
+        var on: Bool
+
+        var id: String { user }
+        /// 上游 `POST /api/provider/arrange` 要求首位账号必须已启用或当前活跃。
+        var canBeFirst: Bool { active || on }
+    }
+
     /// 该订阅记住的其它登录账号（官方 account.logins）。
     var accountLogins: [String] {
+        accountLoginItems.map(\.user)
+    }
+
+    /// 该订阅记住的登录账号完整状态列表（保留服务端返回的先后顺序）。
+    var accountLoginItems: [AccountLoginItem] {
         guard let items = account?.objectValue?["logins"]?.arrayValue else { return [] }
-        return items.compactMap { $0.string("user") ?? $0.string("name") }
+        var seen = Set<String>()
+        var out: [AccountLoginItem] = []
+        for item in items {
+            guard let user = item.string("user") ?? item.string("name"),
+                  !user.isEmpty,
+                  seen.insert(user).inserted else { continue }
+            let active = item.bool("active") ?? (user == accountUser)
+            let on = item.bool("on") ?? active
+            out.append(AccountLoginItem(
+                user: user,
+                plan: item.string("plan"),
+                active: active,
+                on: on
+            ))
+        }
+        return out
     }
 
     /// 官方编辑器里可选的认证头：""（两者都发）、x-api-key、bearer。
@@ -340,9 +390,25 @@ struct ProviderDTO: Codable, Sendable, Identifiable, Hashable {
     struct AgyWaitDTO: Codable, Sendable, Hashable {
         var from: String?
         var to: String?
-        var app: String?
+        var app: Bool?
         var pids: [Int]?
-        var plugin: String?
+        var plugin: [Int]?
+        var picked: Bool?
+        var turn: Bool?
+        var quits: Bool?
+    }
+
+    struct AgyPickDTO: Codable, Sendable, Hashable {
+        var to: String
+        var restarted: Bool?
+        var reopened: Bool?
+        var waiting: Bool?
+        var app: Bool?
+        var pids: [Int]?
+        var plugin: [Int]?
+        var turn: Bool?
+        var stillOpen: Bool?
+        var quits: Bool?
     }
 
     struct AccessKeyDTO: Codable, Sendable, Hashable {
@@ -519,6 +585,17 @@ struct PresetRegionDTO: Codable, Sendable, Identifiable, Hashable {
     var label: String { name.isEmpty ? id : name }
 }
 
+/// 账号导入或迁移结果的单条记录（`provider.ImportedAccount`）。
+struct ImportedAccountDTO: Codable, Sendable, Hashable, Identifiable {
+    var user: String
+    var status: String
+    var plan: String?
+    var error: String?
+    var file: Int?
+
+    var id: String { "\(file ?? 0)|\(user)|\(status)" }
+}
+
 /// `GET /api/providers` 响应体
 struct ProvidersResponseDTO: Codable, Sendable {
     var providers: [ProviderDTO]
@@ -528,6 +605,8 @@ struct ProvidersResponseDTO: Codable, Sendable {
     var withdrawn: [WithdrawnPluginDTO]?
     var noNew: [String]?
     var agyMove: [String]?
+    var agyMoved: [ImportedAccountDTO]?
+    var agyPick: ProviderDTO.AgyPickDTO?
     var placed: String?
     var unremoved: [UnremovedProviderDTO]?
 }
@@ -838,11 +917,27 @@ struct ProviderListResponseDTO: Codable, Sendable {
     var retrieval: Int?
     var embedIds: [String]?
     var rerankIds: [String]?
+    var transcribeIds: [String]?
+    var speechIds: [String]?
+    var audioNames: [String: String]?
+    var apiModels: Bool?
 
     var retrievalCount: Int {
-        let sum = (embedIds?.count ?? 0) + (rerankIds?.count ?? 0)
+        let sum = (embedIds?.count ?? 0) + (rerankIds?.count ?? 0) + (transcribeIds?.count ?? 0) + (speechIds?.count ?? 0)
         return sum > 0 ? sum : (retrieval ?? 0)
     }
+}
+
+/// `GET /api/openrouter/endpoints` 返回的 OpenRouter 上游供应商节点。
+struct OpenRouterEndpointDTO: Codable, Sendable, Identifiable, Hashable {
+    var slug: String
+    var name: String
+    var quant: String?
+    var context: Int?
+    var input: Double?
+    var output: Double?
+
+    var id: String { slug }
 }
 
 /// `GET /api/provider-keys?provider=<id>`：可访问此 Provider 的网关密钥及范围。
@@ -1088,4 +1183,32 @@ struct ProviderDetectionDTO: Codable, Sendable, Identifiable, Hashable {
         case protocolName = "protocol"
         case ok, status, ms, model, error, queued, v1, base
     }
+}
+
+/// 单个模型的百万 Token 定价（USD，`catalog.Price`）。
+struct ModelPriceSpecDTO: Codable, Sendable, Hashable {
+    var input: Double
+    var output: Double
+    var cacheRead: Double
+    var cacheWrite: Double
+    var cacheWrite1h: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case input, output
+        case cacheRead = "cache_read"
+        case cacheWrite = "cache_write"
+        case cacheWrite1h = "cache_write_1h"
+    }
+}
+
+/// `GET/POST /api/model-price` 响应体。
+struct ModelPriceResponseDTO: Codable, Sendable, Hashable {
+    var model: String
+    var price: ModelPriceSpecDTO?
+    var maker: ModelPriceSpecDTO?
+}
+
+/// `POST /api/local-hosts` 响应体：检测主机是否属于本机或局域网。
+struct LocalHostsResponseDTO: Codable, Sendable, Hashable {
+    var local: [String: Bool]
 }

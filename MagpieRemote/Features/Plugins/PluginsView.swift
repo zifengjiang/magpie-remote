@@ -5,6 +5,7 @@ import UIKit
 /// 商店与安装全部走真实的 `/api/plugins/*`，首次安装可能下载 Bun，因此使用长超时。
 struct PluginsView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.openURL) private var openURL
     @State private var viewModel = PluginsViewModel()
     @State private var tab: PluginTab = .installed
     @State private var searchText = ""
@@ -22,6 +23,8 @@ struct PluginsView: View {
         case installed
         case discover
         case updates
+        case builtin
+        case pages
 
         var id: String { rawValue }
 
@@ -30,6 +33,8 @@ struct PluginsView: View {
             case .installed: return String(localized: "已安装")
             case .discover: return String(localized: "商店")
             case .updates: return String(localized: "更新")
+            case .builtin: return String(localized: "内置")
+            case .pages: return String(localized: "页面")
             }
         }
 
@@ -38,6 +43,8 @@ struct PluginsView: View {
             case .installed: return "shippingbox.fill"
             case .discover: return "sparkles"
             case .updates: return "arrow.down.circle.fill"
+            case .builtin: return "puzzlepiece.extension.fill"
+            case .pages: return "rectangle.on.rectangle"
             }
         }
     }
@@ -85,6 +92,10 @@ struct PluginsView: View {
                         discoverSection
                     case .updates:
                         updatesSection
+                    case .builtin:
+                        builtinSection
+                    case .pages:
+                        pagesSection
                     }
 
                     runtimeCard
@@ -179,7 +190,7 @@ struct PluginsView: View {
                 .presentationDetents([.medium, .large])
             }
             .confirmationDialog(
-                String(localized: "卸载 \(pendingRemoval?.displayName ?? "插件")？"),
+                String(localized: "卸载 \(pendingRemoval?.displayName ?? String(localized: "插件"))？"),
                 isPresented: Binding(
                     get: { pendingRemoval != nil },
                     set: { if !$0 { pendingRemoval = nil } }
@@ -484,6 +495,36 @@ struct PluginsView: View {
                     .foregroundStyle(MagpieTheme.red)
                     .lineLimit(2)
             }
+
+            if plugin.hasUpdate,
+               let pkg = plugin.packageName,
+               let changes = viewModel.changesByPackage[pkg], !changes.isEmpty {
+                DisclosureGroup(String(localized: "更新内容（\(changes.count)）")) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(changes.prefix(5)) { item in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text("v\(item.version)")
+                                        .font(.caption2.weight(.semibold).monospaced())
+                                        .foregroundStyle(MagpieTheme.textPrimary)
+                                    if let date = item.date, !date.isEmpty {
+                                        Text(date)
+                                            .font(.caption2)
+                                            .foregroundStyle(MagpieTheme.textMuted)
+                                    }
+                                }
+                                Text(item.text)
+                                    .font(.caption2)
+                                    .foregroundStyle(MagpieTheme.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(MagpieTheme.textSecondary)
+            }
         }
         .magpieLiquidCard(padding: 12, cornerRadius: 18)
         .contextMenu {
@@ -703,6 +744,40 @@ struct PluginsView: View {
                         Text("· \(weekly) / 周")
                             .font(.system(size: 9.5))
                             .foregroundStyle(MagpieTheme.textMuted)
+                    }
+                }
+                if let stat = viewModel.pluginCounts[listing.packageName] {
+                    if let users = stat.users, users > 0 {
+                        Text("· \(users) 人使用")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(MagpieTheme.textMuted)
+                    }
+                    let liked = viewModel.likedPlugins.contains(listing.packageName)
+                    let likes = stat.likes ?? 0
+                    if viewModel.isInstalled(listing) {
+                        Button {
+                            guard let client = app.client else { return }
+                            Task { await viewModel.toggleLike(client: client, name: listing.packageName) }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: liked ? "heart.fill" : "heart")
+                                    .font(.system(size: 10))
+                                if likes > 0 {
+                                    Text("\(likes)")
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                }
+                            }
+                            .foregroundStyle(liked ? MagpieTheme.red : MagpieTheme.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                    } else if likes > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "heart")
+                                .font(.system(size: 10))
+                            Text("\(likes)")
+                                .font(.system(size: 9.5, design: .monospaced))
+                        }
+                        .foregroundStyle(MagpieTheme.textMuted)
                     }
                 }
                 Spacer()
@@ -1031,11 +1106,116 @@ struct PluginsView: View {
         .presentationDetents([.medium])
     }
 
+    // MARK: - 内置插件
+    private var builtinSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if viewModel.builtins.isEmpty {
+                emptyState(
+                    icon: "puzzlepiece.extension",
+                    title: String(localized: "暂无内置插件数据"),
+                    subtitle: String(localized: "下拉刷新以从服务器读取内置功能模块开关。")
+                )
+            } else {
+                ForEach(viewModel.builtins) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(item.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(MagpieTheme.textPrimary)
+                                    if let inUse = item.inUse, inUse > 0 {
+                                        MagpieStatusChip(text: item.use ?? String(localized: "使用中"), color: MagpieTheme.green)
+                                    }
+                                }
+                                if let sub = item.sub, !sub.isEmpty {
+                                    Text(sub)
+                                        .font(.caption2)
+                                        .foregroundStyle(MagpieTheme.textSecondary)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Toggle("", isOn: Binding(
+                                get: { item.on },
+                                set: { next in
+                                    guard let client = app.client else { return }
+                                    Task { await viewModel.setBuiltin(client: client, id: item.id, on: next) }
+                                }
+                            ))
+                            .labelsHidden()
+                            .disabled(viewModel.isOperating || (item.on && (item.inUse ?? 0) > 0) || !(item.broken ?? "").isEmpty)
+                        }
+                        if let why = item.why, !why.isEmpty {
+                            Text(why)
+                                .font(.caption2)
+                                .foregroundStyle(MagpieTheme.amber)
+                        }
+                        if let broken = item.broken, !broken.isEmpty {
+                            Text(broken)
+                                .font(.caption2)
+                                .foregroundStyle(MagpieTheme.red)
+                        }
+                    }
+                    .magpieCard(padding: 12)
+                }
+            }
+        }
+    }
+
+    // MARK: - 插件页面
+    private var pagesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if viewModel.pluginPages.isEmpty {
+                emptyState(
+                    icon: "rectangle.on.rectangle",
+                    title: String(localized: "暂无插件页面"),
+                    subtitle: String(localized: "已启用的扩展插件如提供自定义页面，会显示在这里。")
+                )
+            } else {
+                ForEach(viewModel.pluginPages) { page in
+                    HStack(spacing: 12) {
+                        MagpieIconView(icon: page.icon ?? page.key, name: page.displayTitle, size: 32, cornerRadius: 8)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(page.displayTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(MagpieTheme.textPrimary)
+                            Text(page.spec)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(MagpieTheme.textMuted)
+                                .lineLimit(1)
+                            if let replaces = page.replaces, !replaces.isEmpty {
+                                Text(String(localized: "替代内置页面：\(replaces)"))
+                                    .font(.caption2)
+                                    .foregroundStyle(MagpieTheme.textSecondary)
+                            }
+                        }
+                        Spacer()
+                        if let base = app.activeURL,
+                           let targetURL = URL(string: page.url, relativeTo: base) {
+                            Button {
+                                openURL(targetURL)
+                            } label: {
+                                Label(String(localized: "打开"), systemImage: "safari")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .magpieCard(padding: 12)
+                }
+            }
+        }
+    }
+
     // MARK: - 通用
     private func loadAll(client: MagpieAPIClient) async {
         await viewModel.load(client: client)
         await viewModel.loadMarket(client: client)
         await viewModel.loadUpdates(client: client)
+        await viewModel.loadBuiltins(client: client)
+        await viewModel.loadCounts(client: client)
+        await viewModel.loadPages(client: client)
     }
 
     private func emptyState(icon: String, title: String, subtitle: String) -> some View {

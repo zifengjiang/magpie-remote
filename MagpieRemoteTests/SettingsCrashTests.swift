@@ -99,6 +99,10 @@ final class SettingsCrashTests: XCTestCase {
             AnyView(ProxiesSheet(viewModel: vm).environment(app)),
             AnyView(SettingsAlertChannelsSheet(viewModel: vm).environment(app)),
             AnyView(SettingsAgentTuningSheet(viewModel: vm).environment(app)),
+            AnyView(SettingsSecuritySheet(viewModel: vm).environment(app)),
+            AnyView(SettingsPrivacyModelSheet(viewModel: vm).environment(app)),
+            AnyView(SettingsBackupImportSheet(viewModel: vm).environment(app)),
+            AnyView(SettingsServerWhatsNewSheet(viewModel: vm).environment(app)),
             AnyView(BackupExportSheet { _, _, _, _ in nil })
         ] {
             let sheetHost = UIHostingController(rootView: sheetView)

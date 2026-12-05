@@ -38,6 +38,7 @@ final class UsageViewModel {
     var sessions: [SessionDTO] = []
     var context: UsageContextDTO?
     var tune: TuneStateDTO?
+    var archiveState: ArchiveStateDTO?
 
     var period = "today"
     var tab: UsageTab = .overview
@@ -348,6 +349,31 @@ final class UsageViewModel {
 
     var isRefreshingQuota = false
 
+    /// 运行插件配额卡上的自定义操作（官方 `POST /api/usage/plugin-action`）。
+    func runPluginAction(client: MagpieAPIClient, provider: String, user: String, id: String) async -> UsagePluginActionResponseDTO? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            struct Body: Encodable {
+                let provider: String
+                let user: String
+                let id: String
+            }
+            let res = try await client.send(
+                try Endpoint.post("/api/usage/plugin-action", body: Body(provider: provider, user: user, id: id)),
+                as: UsagePluginActionResponseDTO.self,
+                timeout: 120
+            )
+            await refreshQuota(client: client, provider: provider)
+            MagpieHaptics.success()
+            return res
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
     /// 官方「清除用量」：此前计入的调用不再出现在用量页（记录仍在磁盘上）。
     func clearUsage(client: MagpieAPIClient, provider: String = "", model: String = "") async -> Bool {
         isOperating = true
@@ -571,6 +597,69 @@ final class UsageViewModel {
         sessions.reduce(0) { $0 + $1.effectiveCost }
     }
 
+    /// 保存订阅额度卡片的展示顺序（官方 `POST /api/usage/arrange`，按 `provider` 标识排序）。
+    func arrangeQuotas(client: MagpieAPIClient, order: [String]) async -> SettingsDTO? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            struct Body: Encodable { let order: [String] }
+            let data = try await client.sendData(
+                try Endpoint.post("/api/usage/arrange", body: Body(order: order))
+            )
+            let updated = try JSONDecoder().decode(SettingsDTO.self, from: data)
+            MagpieHaptics.success()
+            return updated
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    /// 按服务端 `usageOrder`（以 `provider` 为键）重排配额卡片，同提供方多账号保持相对顺序，未列出的追加在末尾。
+    nonisolated static func orderedQuotas(_ quotas: [QuotaItemDTO], by usageOrder: [String]?) -> [QuotaItemDTO] {
+        guard let usageOrder, !usageOrder.isEmpty, quotas.count > 1 else { return quotas }
+        var buckets: [String: [QuotaItemDTO]] = [:]
+        var originalProviders: [String] = []
+        for item in quotas {
+            if buckets[item.provider] == nil {
+                originalProviders.append(item.provider)
+            }
+            buckets[item.provider, default: []].append(item)
+        }
+        var seen = Set<String>()
+        var out: [QuotaItemDTO] = []
+        for provider in usageOrder where seen.insert(provider).inserted {
+            if let list = buckets[provider] {
+                out.append(contentsOf: list)
+            }
+        }
+        for provider in originalProviders where seen.insert(provider).inserted {
+            if let list = buckets[provider] {
+                out.append(contentsOf: list)
+            }
+        }
+        return out
+    }
+
+    /// 汇总去重后的提供方条目（保持当前展示顺序），供额度卡片排序面板使用。
+    nonisolated static func uniqueQuotaProviders(_ quotas: [QuotaItemDTO]) -> [(provider: String, sample: QuotaItemDTO, count: Int)] {
+        var counts: [String: Int] = [:]
+        var samples: [String: QuotaItemDTO] = [:]
+        var order: [String] = []
+        for item in quotas {
+            if samples[item.provider] == nil {
+                samples[item.provider] = item
+                order.append(item.provider)
+            }
+            counts[item.provider, default: 0] += 1
+        }
+        return order.compactMap { provider in
+            guard let sample = samples[provider] else { return nil }
+            return (provider: provider, sample: sample, count: counts[provider] ?? 1)
+        }
+    }
+
     var periodTitle: String {
         switch period {
         case "today": return String(localized: "今天")
@@ -580,5 +669,39 @@ final class UsageViewModel {
         case "all": return String(localized: "全部")
         default: return period
         }
+    }
+
+    /// 切换请求报文归档开关（`POST /api/settings/archive`）。
+    func toggleArchive(client: MagpieAPIClient, on: Bool) async -> ArchiveStateDTO? {
+        isOperating = true
+        errorMessage = nil
+        defer { isOperating = false }
+        do {
+            struct Body: Encodable { let On: Bool }
+            let state = try await client.send(
+                try Endpoint.post("/api/settings/archive", body: Body(On: on)),
+                as: ArchiveStateDTO.self
+            )
+            self.archiveState = state
+            MagpieHaptics.success()
+            return state
+        } catch {
+            errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    /// 获取单个会话的上下文明细（`GET /api/context/session`）。
+    func fetchSessionContext(client: MagpieAPIClient, agent: String, id: String) async -> JSONValue? {
+        struct Res: Decodable { var session: JSONValue? }
+        let res = try? await client.send(
+            .get("/api/context/session", query: [
+                URLQueryItem(name: "agent", value: agent),
+                URLQueryItem(name: "id", value: id)
+            ]),
+            as: Res.self,
+            timeout: 30
+        )
+        return res?.session
     }
 }

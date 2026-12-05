@@ -123,7 +123,7 @@ enum WhatsNewCatalog {
         [
             WhatsNewRelease(
                 version: "0.2.9",
-                releaseNotesURL: URL(string: "https://github.com/zifengjiang/magpie-remote/releases/tag/v0.2.9")!,
+                releaseNotesURL: URL(string: "https://github.com/zxfccmm4/magpie-remote/releases/tag/v0.2.9")!,
                 features: [
                     WhatsNewFeature(
                         id: "0.2.9-env",

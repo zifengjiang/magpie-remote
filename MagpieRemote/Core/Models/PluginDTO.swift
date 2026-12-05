@@ -309,3 +309,75 @@ struct PluginCheckResponseDTO: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey { case at, plugins, state }
 }
+
+/// 单个插件版本的变更日志条目（`GET /api/plugins/changes`）。
+struct PluginChangeDTO: Codable, Sendable, Identifiable, Hashable {
+    var version: String
+    var date: String?
+    var text: String
+
+    var id: String { version }
+}
+
+/// `GET /api/plugins/changes?names=...` 的响应。
+struct PluginChangesResponseDTO: Codable, Sendable {
+    var changes: [String: [PluginChangeDTO]]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.changes = (try? c.decode([String: [PluginChangeDTO]].self, forKey: .changes)) ?? [:]
+    }
+
+    enum CodingKeys: String, CodingKey { case changes }
+}
+
+/// 内置插件状态（`GET/POST /api/plugins/builtin`）。
+struct BuiltinPluginDTO: Codable, Sendable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var sub: String?
+    var on: Bool
+    var chosen: Bool?
+    var state: String?
+    var why: String?
+    var inUse: Int?
+    var use: String?
+    var broken: String?
+    var searches: [String]?
+}
+
+/// 插件社区用户数与点赞数（`GET /api/plugins/counts`）。
+struct PluginStatCountDTO: Codable, Sendable, Hashable {
+    var users: Int?
+    var likes: Int?
+}
+
+struct PluginCountsResponseDTO: Codable, Sendable {
+    var plugins: [String: PluginStatCountDTO]?
+    var servers: [String: PluginStatCountDTO]?
+    var liked: [String]?
+    var error: String?
+}
+
+/// 插件提供的自定义页面（`GET /api/plugin-pages`）。
+struct PluginPageDTO: Codable, Sendable, Identifiable, Hashable {
+    var spec: String
+    var name: String
+    var key: String
+    var title: String
+    var titles: [String: String]?
+    var url: String
+    var icon: String?
+    var replaces: String?
+    var reads: [String]?
+    var service: String?
+    var keepAlive: Bool?
+
+    var id: String { key.isEmpty ? spec : key }
+
+    var displayTitle: String {
+        if let zh = titles?["zh"], !zh.isEmpty { return zh }
+        if !title.isEmpty { return title }
+        return name
+    }
+}

@@ -128,6 +128,14 @@ struct ProviderDetailView: View {
     @State private var showingAgentAccounts = false
     @State private var showingClaudeScreens = false
     @State private var balanceAuthTarget: ProviderDTO.KeyItemDTO?
+    @State private var orderingAccountMode: AccountOrderMode?
+
+    private enum AccountOrderMode: String, Identifiable {
+        case keys
+        case logins
+
+        var id: String { rawValue }
+    }
 
     private var provider: ProviderDTO? {
         activeVM.providers.first { $0.id == providerID }
@@ -299,7 +307,11 @@ struct ProviderDetailView: View {
         )) {
             if let modelID = settingsModelID {
                 ProviderModelSettingsSheet(
+                    providerID: providerID,
                     modelID: modelID,
+                    picksUpstream: provider?.picksUpstream == true,
+                    currentUpstream: app.state?.settings?.modelUpstreams?["\(providerID)/\(modelID)"] ?? "",
+                    viewModel: activeVM,
                     name: settingsModelName,
                     context: settingsModelContext,
                     output: settingsModelOutput,
@@ -331,6 +343,11 @@ struct ProviderDetailView: View {
         }
         .sheet(isPresented: $showingClaudeScreens) {
             ClaudeScreensSheet(viewModel: activeVM)
+        }
+        .sheet(item: $orderingAccountMode) { mode in
+            if let provider {
+                accountOrderSheet(for: provider, mode: mode)
+            }
         }
         .sheet(item: $balanceAuthTarget) { keyItem in
             if let provider {
@@ -789,17 +806,33 @@ struct ProviderDetailView: View {
 
                 Divider().background(MagpieTheme.borderSubtle)
 
-                HStack(spacing: 10) {
-                    Button {
-                        showingAddKey = true
-                    } label: {
-                        Label(String(localized: "添加密钥"), systemImage: "plus.circle.fill")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(MagpieTheme.accent)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        Button {
+                            showingAddKey = true
+                        } label: {
+                            Label(String(localized: "添加密钥"), systemImage: "plus.circle.fill")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(MagpieTheme.accent)
 
-                    Spacer()
+                        Spacer()
+
+                        if (provider.keyList?.count ?? 0) >= 2 {
+                            Button {
+                                orderingAccountMode = .keys
+                            } label: {
+                                Label(String(localized: "调整顺序"), systemImage: "arrow.up.arrow.down")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(MagpieTheme.accentSoft, in: Capsule())
+                                    .foregroundStyle(MagpieTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
 
                     Text(String(localized: "请求会按顺序尝试已启用的密钥"))
                         .font(.caption2)
@@ -952,12 +985,20 @@ struct ProviderDetailView: View {
 
                 let embedCount = provider.embedIds?.count ?? 0
                 let rerankCount = provider.rerankIds?.count ?? 0
-                if embedCount > 0 || rerankCount > 0 {
+                let transcribeCount = provider.transcribeIds?.count ?? 0
+                let speechCount = provider.speechIds?.count ?? 0
+                if embedCount > 0 || rerankCount > 0 || transcribeCount > 0 || speechCount > 0 {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass.circle.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(MagpieTheme.cyan)
-                        Text(String(localized: "检索模型：\(embedCount) 个嵌入 · \(rerankCount) 个重排"))
+                        let parts = [
+                            embedCount > 0 ? String(localized: "\(embedCount) 个嵌入") : nil,
+                            rerankCount > 0 ? String(localized: "\(rerankCount) 个重排") : nil,
+                            transcribeCount > 0 ? String(localized: "\(transcribeCount) 个转写") : nil,
+                            speechCount > 0 ? String(localized: "\(speechCount) 个语音") : nil
+                        ].compactMap { $0 }.joined(separator: " · ")
+                        Text(String(localized: "专用模型：\(parts)"))
                             .font(.caption2)
                             .foregroundStyle(MagpieTheme.textMuted)
                         Spacer()
@@ -1368,6 +1409,20 @@ struct ProviderDetailView: View {
                         }
                     }
                     Spacer()
+
+                    if provider.accountLoginItems.count >= 2 {
+                        Button {
+                            orderingAccountMode = .logins
+                        } label: {
+                            Label(String(localized: "调整顺序"), systemImage: "arrow.up.arrow.down")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(MagpieTheme.accentSoft, in: Capsule())
+                                .foregroundStyle(MagpieTheme.accent)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
@@ -1523,10 +1578,64 @@ struct ProviderDetailView: View {
 
                 if let wait = provider.agyWait {
                     rowDivider
-                    HStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "hourglass.badge.plus")
                             .foregroundStyle(MagpieTheme.amber)
-                        Text(String(localized: "等待 \(wait.app ?? "应用") 退出后再从 \(wait.from ?? "—") 切到 \(wait.to ?? "—")"))
+                        Text(AgySwitchMessage.describe(wait: wait))
+                            .font(.caption2)
+                            .foregroundStyle(MagpieTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
+
+                if let pick = activeVM.agyPickNotice,
+                   provider.accountAgent == "agy-cli" || provider.id == "agy-cli" {
+                    rowDivider
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: pick.restarted == true ? "checkmark.circle.fill" : "clock.arrow.2.circlepath")
+                            .foregroundStyle(pick.restarted == true ? MagpieTheme.green : MagpieTheme.amber)
+                        Text(AgySwitchMessage.describe(pick: pick))
+                            .font(.caption2)
+                            .foregroundStyle(MagpieTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button {
+                            activeVM.agyPickNotice = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(MagpieTheme.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
+
+                if let agyOn = provider.agyOn, !agyOn.isEmpty,
+                   let agyPicked = provider.agyPicked, !agyPicked.isEmpty, agyOn != agyPicked {
+                    rowDivider
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(MagpieTheme.amber)
+                            .frame(width: 7, height: 7)
+                        Text(String(localized: "agy 与 Antigravity 应用当前登录为 \(agyOn)，而非 \(agyPicked)（在外部切换）"))
+                            .font(.caption2)
+                            .foregroundStyle(MagpieTheme.textSecondary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                } else if let agyUnread = provider.agyUnread, !agyUnread.isEmpty {
+                    rowDivider
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(MagpieTheme.amber)
+                            .frame(width: 7, height: 7)
+                        Text(String(localized: "无法读取 agy 钥匙串登录状态：\(agyUnread)"))
                             .font(.caption2)
                             .foregroundStyle(MagpieTheme.textSecondary)
                         Spacer(minLength: 0)
@@ -1786,14 +1895,16 @@ struct ProviderDetailView: View {
                                 isOn: $insecureTLSDraft
                             )
                         }
-                        rowDivider
-                        toggleRow(
-                            String(localized: "只用 HTTP/1.1"),
-                            subtitle: String(localized: "不协商 HTTP/2，兼容老旧代理"),
-                            icon: "arrow.left.arrow.right.circle",
-                            tint: MagpieTheme.textSecondary,
-                            isOn: $http1Draft
-                        )
+                        if provider.takesHTTP1 ?? true {
+                            rowDivider
+                            toggleRow(
+                                String(localized: "只用 HTTP/1.1"),
+                                subtitle: String(localized: "不协商 HTTP/2，兼容老旧代理"),
+                                icon: "arrow.left.arrow.right.circle",
+                                tint: MagpieTheme.textSecondary,
+                                isOn: $http1Draft
+                            )
+                        }
                     }
                 } label: {
                     disclosureLabel(String(localized: "传输与兼容"), icon: "ant.fill")
@@ -2618,6 +2729,75 @@ struct ProviderDetailView: View {
         }
     }
 
+    private func accountOrderSheet(for provider: ProviderDTO, mode: AccountOrderMode) -> some View {
+        let items: [MagpieOrderItem]
+        let title: String
+        let footer: String
+        switch mode {
+        case .keys:
+            title = String(localized: "调整密钥顺序")
+            footer = String(localized: "按住右侧手柄拖动即可调整密钥尝试顺序。按序策略与故障转移会从第一位开始依次尝试，首位密钥必须处于启用状态。")
+            items = (provider.keyList ?? []).map { key in
+                var badges: [MagpieOrderItem.Badge] = []
+                if key.active == true {
+                    badges.append(.init(text: String(localized: "当前"), tone: .green))
+                }
+                if key.on == false {
+                    badges.append(.init(text: String(localized: "已停用"), tone: .amber))
+                }
+                if let proto = key.protocolLabel {
+                    badges.append(.init(text: proto, tone: .cyan))
+                }
+                return MagpieOrderItem(
+                    id: key.id,
+                    title: key.displayName,
+                    subtitle: (key.masked != nil && key.masked != key.displayName) ? key.masked : nil,
+                    systemIcon: "key.fill",
+                    systemIconTone: key.on == false ? .muted : .amber,
+                    badges: badges,
+                    isDimmed: key.on == false,
+                    canBeFirst: key.on ?? true
+                )
+            }
+        case .logins:
+            title = String(localized: "调整账号顺序")
+            footer = String(localized: "按住右侧手柄拖动即可调整多账号的优先与故障转移顺序。首位账号必须处于启用状态。")
+            items = provider.accountLoginItems.map { login in
+                var badges: [MagpieOrderItem.Badge] = []
+                if login.active {
+                    badges.append(.init(text: String(localized: "当前"), tone: .green))
+                }
+                if let plan = login.plan, !plan.isEmpty {
+                    badges.append(.init(text: plan, tone: .cyan))
+                }
+                if !login.canBeFirst {
+                    badges.append(.init(text: String(localized: "已停用"), tone: .amber))
+                }
+                return MagpieOrderItem(
+                    id: login.user,
+                    title: MagpiePrivacyMask.maskAccount(login.user, isMasked: maskAccounts),
+                    subtitle: nil,
+                    icon: provider.icon ?? provider.id,
+                    iconName: provider.name,
+                    badges: badges,
+                    isDimmed: !login.canBeFirst,
+                    canBeFirst: login.canBeFirst
+                )
+            }
+        }
+        return MagpieOrderSheet(
+            title: title,
+            sectionHeader: provider.name,
+            footerText: footer,
+            firstItemInvalidMessage: String(localized: "排在第一位的密钥或账号必须处于启用状态。"),
+            items: items
+        ) { order in
+            guard let client = app.client else { return String(localized: "未连接到服务器") }
+            let ok = await activeVM.arrangeAccounts(client: client, id: provider.id, accountOrder: order)
+            return ok ? nil : (activeVM.errorMessage ?? String(localized: "保存顺序失败"))
+        }
+    }
+
     private func save() {
         guard let client = app.client, let provider else { return }
         saveError = nil
@@ -2934,7 +3114,11 @@ struct ProviderDetailView: View {
 
 // MARK: - 单个模型的设置
 private struct ProviderModelSettingsSheet: View {
+    let providerID: String
     let modelID: String
+    let picksUpstream: Bool
+    let currentUpstream: String
+    @Bindable var viewModel: ProvidersViewModel
     let name: String
     let context: String
     let output: String
@@ -2952,6 +3136,8 @@ private struct ProviderModelSettingsSheet: View {
     @State private var working = false
     @State private var errorMessage: String?
     @State private var primed = false
+    @State private var showingModelPrice = false
+    @State private var showingOpenRouterUpstream = false
 
     var body: some View {
         NavigationStack {
@@ -3008,6 +3194,27 @@ private struct ProviderModelSettingsSheet: View {
                     Text(String(localized: "告诉 Agent 这个模型能看图；保存后立即生效。"))
                 }
 
+                Section(String(localized: "扩展配置")) {
+                    Button {
+                        showingModelPrice = true
+                    } label: {
+                        Label(String(localized: "自定义模型单价…"), systemImage: "dollarsign.circle")
+                    }
+                    if picksUpstream {
+                        Button {
+                            showingOpenRouterUpstream = true
+                        } label: {
+                            HStack {
+                                Label(String(localized: "OpenRouter 上游供应商…"), systemImage: "network")
+                                Spacer()
+                                Text(currentUpstream.isEmpty ? String(localized: "自动") : currentUpstream)
+                                    .font(.caption)
+                                    .foregroundStyle(MagpieTheme.textMuted)
+                            }
+                        }
+                    }
+                }
+
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
@@ -3018,6 +3225,17 @@ private struct ProviderModelSettingsSheet: View {
             }
             .navigationTitle(String(localized: "模型设置"))
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showingModelPrice) {
+                ModelPriceSheet(modelID: modelID, viewModel: viewModel)
+            }
+            .sheet(isPresented: $showingOpenRouterUpstream) {
+                OpenRouterEndpointsSheet(
+                    providerID: providerID,
+                    modelID: modelID,
+                    currentUpstream: currentUpstream,
+                    viewModel: viewModel
+                )
+            }
             .scrollContentBackground(.hidden)
             .background(MagpieAuroraBackground())
             .toolbar {

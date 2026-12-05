@@ -264,7 +264,10 @@ private struct ProxyEditorSheet: View {
                 }
 
                 Section {
-                    TextField(String(localized: "用户名\(isSSH ? "" : "（可选）")"), text: $user)
+                    TextField(
+                        isSSH ? String(localized: "用户名") : String(localized: "用户名（可选）"),
+                        text: $user
+                    )
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 

@@ -5,6 +5,7 @@ import Observation
 @MainActor
 final class SessionsViewModel {
     var sessions: [SessionDTO] = []
+    var stats: SessionsStatsResponseDTO?
     var saidHits: [SessionSaidHitDTO] = []
     var saidIndexed: Int?
     var saidTotal: Int?
@@ -24,6 +25,18 @@ final class SessionsViewModel {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
         isLoading = false
+        Task { await loadStats(client: client, days: 30) }
+    }
+
+    /// 获取近 N 天会话统计概览（`GET /api/sessions/stats`）。
+    func loadStats(client: MagpieAPIClient, days: Int = 30) async {
+        if let res = try? await client.send(
+            .get("/api/sessions/stats", query: [URLQueryItem(name: "days", value: "\(days)")]),
+            as: SessionsStatsResponseDTO.self,
+            timeout: 30
+        ) {
+            self.stats = res
+        }
     }
 
     /// 跨全部 Agent 的对话全文检索（upstream `GET /api/sessions/said`）。

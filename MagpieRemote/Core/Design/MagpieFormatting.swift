@@ -137,16 +137,8 @@ enum MagpieDateFormat {
             let df = DateFormatter()
             df.locale = locale
             df.timeZone = calendar.timeZone
-            let lang = locale.language.languageCode?.identifier ?? "zh"
-            if lang.hasPrefix("zh") || lang.hasPrefix("ja") {
-                df.dateFormat = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-                    ? "M月d日 HH:mm"
-                    : "yyyy年M月d日 HH:mm"
-            } else {
-                df.dateFormat = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-                    ? "MMM d, HH:mm"
-                    : "MMM d, yyyy HH:mm"
-            }
+            let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+            df.setLocalizedDateFormatFromTemplate(sameYear ? "MMMdHHmm" : "yyyyMMMdHHmm")
             absoluteText = df.string(from: date)
         }
 

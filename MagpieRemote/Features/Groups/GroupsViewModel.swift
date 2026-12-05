@@ -20,6 +20,7 @@ final class GroupsViewModel {
     var jsRoutings: [JSRoutingDTO] = []
     var links: [String: GroupShareMineDTO] = [:]
     var fromLinks: [String: GroupShareFromDTO] = [:]
+    var savingsByGroup: [String: GroupSavingDTO] = [:]
     var isLoading = false
     var isOperating = false
     var errorMessage: String?
@@ -30,8 +31,13 @@ final class GroupsViewModel {
         isLoading = true
         errorMessage = nil
         do {
-            let res = try await client.send(.get("/api/groups"), as: GroupsResponseDTO.self)
+            async let groupsTask = client.send(.get("/api/groups"), as: GroupsResponseDTO.self)
+            async let savingsTask = try? client.send(.get("/api/groups/savings"), as: [String: GroupSavingDTO].self)
+            let res = try await groupsTask
             apply(res)
+            if let savings = await savingsTask {
+                savingsByGroup = savings
+            }
         } catch {
             errorMessage = (error as? APIError)?.errorDescription ?? error.localizedDescription
         }
@@ -59,24 +65,31 @@ final class GroupsViewModel {
 
     // MARK: - 动作
 
-    func save(client: MagpieAPIClient, draft: GroupDraft, from: String?) async -> Bool {
-        let request = GroupSaveRequest(
-            id: draft.id,
-            name: draft.name,
-            members: draft.members,
-            routing: draft.routing,
-            affinity: draft.affinity,
-            unlists: draft.unlists,
-            sink: draft.sink,
-            keys: draft.keys,
-            accounts: draft.accounts,
-            classifier: draft.classifier,
-            classifierMore: draft.classifierMore,
-            classifyPrompt: draft.classifyPrompt,
-            rules: draft.rules,
-            from: from
-        )
+    func save(
+        client: MagpieAPIClient,
+        draft: GroupDraft,
+        editing: GroupDTO? = nil,
+        from: String?
+    ) async -> Bool {
+        let request = GroupSaveRequest.saving(draft: draft, editing: editing, from: from)
         return await perform(client: client, path: "/api/groups/save", body: request)
+    }
+
+    /// 调整路由组内部模型来源（成员）的优先级与故障转移顺序。
+    func reorderMembers(
+        client: MagpieAPIClient,
+        group: GroupDTO,
+        members: [String]
+    ) async -> Bool {
+        let request = GroupSaveRequest.reordering(group: group, members: members)
+        return await perform(client: client, path: "/api/groups/save", body: request)
+    }
+
+    /// 调整路由组列表的展示顺序与 Agent 模型选择器中的排列顺序（官方 `POST /api/groups/arrange`）。
+    func arrange(client: MagpieAPIClient, order: [String]) async -> Bool {
+        let hiddenIDs = groups.filter { $0.hidden == true }.map(\.id)
+        let fullOrder = order + hiddenIDs.filter { !order.contains($0) }
+        return await perform(client: client, path: "/api/groups/arrange", body: GroupActionBody(order: fullOrder))
     }
 
     func setOfOne(client: MagpieAPIClient, on: Bool) async -> Bool {

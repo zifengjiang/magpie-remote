@@ -56,6 +56,7 @@ struct MemorySection: View {
         VStack(spacing: 16) {
             digestCard
             statsCard
+            claudeMemCard
             distillCard
             semanticCard
             suggestionsCard
@@ -705,8 +706,62 @@ struct MemorySection: View {
         guard let client = app.client else { return }
         await viewModel.load(client: client)
         await viewModel.loadStats(client: client)
+        await viewModel.loadClaudeMem(client: client)
         await viewModel.loadDistill(client: client)
         await viewModel.loadSemantic(client: client)
+    }
+
+    @ViewBuilder
+    private var claudeMemCard: some View {
+        if let cm = viewModel.claudeMem, cm.found {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "tray.and.arrow.down.fill")
+                        .foregroundStyle(MagpieTheme.accent)
+                    Text("claude-mem")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(MagpieTheme.textPrimary)
+                    Spacer()
+                    if cm.newCount > 0 {
+                        MagpieStatusChip(text: String(localized: "\(cm.newCount) 条可导入"), color: MagpieTheme.green)
+                    } else {
+                        MagpieStatusChip(text: String(localized: "已同步"), color: MagpieTheme.textMuted)
+                    }
+                }
+
+                if let err = cm.error, !err.isEmpty {
+                    Text(err)
+                        .font(.caption2)
+                        .foregroundStyle(MagpieTheme.red)
+                } else if let notice = viewModel.claudeMemNotice {
+                    Text(notice)
+                        .font(.caption2)
+                        .foregroundStyle(MagpieTheme.green)
+                } else {
+                    Text(
+                        cm.newCount > 0
+                            ? String(localized: "检测到本机 claude-mem 记忆库，可将未同步的记忆导入至待确认列表。")
+                            : String(localized: "已检测到本机 claude-mem，当前暂无新增记忆。")
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(MagpieTheme.textSecondary)
+                }
+
+                if cm.newCount > 0 {
+                    Button {
+                        guard let client = app.client else { return }
+                        Task { await viewModel.importClaudeMem(client: client) }
+                    } label: {
+                        Text(String(localized: "导入 \(cm.newCount) 条新记忆"))
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(viewModel.isSaving)
+                }
+            }
+            .magpieCard(padding: 14, cornerRadius: 18)
+        }
     }
 }
 
